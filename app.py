@@ -46,6 +46,11 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 def handle_too_large(e):
     return jsonify({"error": "Upload batch too large"}), 413
 
+# On 512MB cloud tiers (Render/LOW_MEM=1), use low-memory textured inpainting to avoid 502 OOM kills.
+# Set USE_LAMA=1 if hosting on >=1GB RAM.
+LOW_MEM_MODE = bool(os.environ.get("RENDER") or os.environ.get("LOW_MEM") == "1")
+INPAINT_METHOD = "lama" if (os.environ.get("USE_LAMA") == "1" or not LOW_MEM_MODE) else "ns"
+
 # In-memory database of uploaded items (backed by disk lookup for multi-worker resilience)
 # { id: { "filename": str, "orig_path": Path, "clean_path": Path, "w": int, "h": int, "size": int } }
 ITEMS = {}
@@ -179,8 +184,8 @@ def process_image():
         # 1. Generate precision mask for both watermark star and brand logos
         mask = full_watermark_and_logo_mask(img)
 
-        # 2. Run AI Generative Erase (LaMa ONNX, zero background alteration)
-        cleaned = inpaint(img, mask, method="lama")
+        # 2. Run Erase engine (LaMa locally / >=1GB RAM, memory-light textured NS on 512MB cloud tiers)
+        cleaned = inpaint(img, mask, method=INPAINT_METHOD)
 
         # 3. Save cleaned output and immediately release large 2K arrays
         cv2.imwrite(str(clean_path), cleaned)
@@ -288,10 +293,13 @@ def main():
     print(f"  Running at: {url}")
     print(f"=" * 60 + "\n")
 
-    # Pre-load LaMa AI model so processing starts immediately
-    from lama_inpaint import get_lama
-    lama = get_lama()
-    print(f"  AI Erase Engine Ready: {lama.is_ready()}")
+    if INPAINT_METHOD == "lama":
+        # Pre-load LaMa AI model so processing starts immediately
+        from lama_inpaint import get_lama
+        lama = get_lama()
+        print(f"  AI Erase Engine Ready: {lama.is_ready()}")
+    else:
+        print("  Low-Memory Textured Inpaint Engine Ready (ns)")
 
     if not headless and host in ("127.0.0.1", "localhost"):
         webbrowser.open(url)
