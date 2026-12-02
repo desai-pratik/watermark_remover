@@ -7,8 +7,11 @@ Run:
 import gc
 import io
 import os
+import re
+import shutil
 import sys
 import threading
+import time
 import uuid
 import zipfile
 import webbrowser
@@ -51,54 +54,139 @@ def handle_too_large(e):
 LOW_MEM_MODE = bool(os.environ.get("RENDER") or os.environ.get("LOW_MEM") == "1")
 INPAINT_METHOD = "lama" if (os.environ.get("USE_LAMA") == "1" or not LOW_MEM_MODE) else "ns"
 
-# In-memory database of uploaded items (backed by disk lookup for multi-worker resilience)
-# { id: { "filename": str, "orig_path": Path, "clean_path": Path, "w": int, "h": int, "size": int } }
+# In-memory cache of uploaded items (backed by session-scoped disk storage)
 ITEMS = {}
 PROCESS_LOCK = threading.Lock()
 THUMB_LOCK = threading.Lock()
 
 
-def _resolve_item(item_id):
-    if not item_id or not isinstance(item_id, str):
-        return None
-    if item_id in ITEMS:
-        item = ITEMS[item_id]
-        if item["orig_path"] and item["orig_path"].exists():
-            return item
+def _get_session_id():
+    raw = request.headers.get("X-Session-ID") or request.args.get("sid") or "local"
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", str(raw))[:48]
+    return sid or "local"
 
-    # Validate UUID-like id to prevent glob injection
-    try:
-        safe_id = str(uuid.UUID(item_id))
-    except ValueError:
+
+def _clean_path_for(orig_path: Path) -> Path:
+    """Map an uploaded file path to its corresponding cleaned file path."""
+    if orig_path.parent == UPLOAD_DIR:
+        return CLEANED_DIR / f"clean_{orig_path.name}"
+    sid = orig_path.parent.name
+    return CLEANED_DIR / sid / f"clean_{orig_path.name}"
+
+
+def _thumb_name(folder: str, rel_path: str) -> str:
+    safe_rel = rel_path.replace("\\", "/").replace("/", "_")
+    return f"{folder}_{safe_rel}.jpg"
+
+
+def _build_item_dict(orig_path: Path) -> dict | None:
+    name = orig_path.name
+    # Expect <36-char-uuid>_<filename>
+    if len(name) > 37 and name[36] == "_":
+        try:
+            item_id = str(uuid.UUID(name[:36]))
+            filename = name[37:] or name
+        except ValueError:
+            return None
+    else:
         return None
 
-    matches = list(UPLOAD_DIR.glob(f"{safe_id}_*"))
-    if not matches:
-        return None
-
-    orig_path = matches[0]
-    filename = orig_path.name[len(safe_id) + 1:] or orig_path.name
-    clean_path = CLEANED_DIR / f"clean_{orig_path.name}"
-    if not clean_path.exists():
-        clean_path = None
+    clean_path = _clean_path_for(orig_path)
+    has_clean = clean_path.exists()
 
     try:
         with Image.open(orig_path) as im:
             w, h = im.size
     except Exception:
-        w, h = 0, 0
+        return None
 
-    item = {
-        "id": safe_id,
+    rel_orig = orig_path.relative_to(UPLOAD_DIR).as_posix()
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix() if has_clean else None
+
+    return {
+        "id": item_id,
         "filename": filename,
         "orig_path": orig_path,
-        "clean_path": clean_path,
-        "w": w,
-        "h": h,
+        "clean_path": clean_path if has_clean else None,
+        "originalUrl": f"/api/image/uploads/{rel_orig}",
+        "thumbUrl": f"/api/thumb/uploads/{rel_orig}",
+        "cleanedUrl": f"/api/image/cleaned/{rel_clean}" if rel_clean else None,
+        "cleanedThumbUrl": f"/api/thumb/cleaned/{rel_clean}" if rel_clean else None,
+        "status": "done" if has_clean else "pending",
+        "width": w,
+        "height": h,
         "size": orig_path.stat().st_size,
     }
-    ITEMS[safe_id] = item
+
+
+def _to_client_item(item: dict) -> dict:
+    return {
+        "id": item["id"],
+        "filename": item["filename"],
+        "originalUrl": item["originalUrl"],
+        "thumbUrl": item["thumbUrl"],
+        "cleanedUrl": item["cleanedUrl"],
+        "cleanedThumbUrl": item["cleanedThumbUrl"],
+        "status": item["status"],
+        "width": item["width"],
+        "height": item["height"],
+        "size": item["size"],
+    }
+
+
+def _find_orig_file(safe_id: str, sid: str) -> Path | None:
+    search_dirs = [UPLOAD_DIR / sid]
+    if sid == "local":
+        search_dirs.append(UPLOAD_DIR)
+    for d in search_dirs:
+        if d.exists():
+            matches = list(d.glob(f"{safe_id}_*"))
+            if matches:
+                return matches[0]
+    return None
+
+
+def _resolve_item(item_id, sid: str):
+    if not item_id or not isinstance(item_id, str):
+        return None
+    try:
+        safe_id = str(uuid.UUID(item_id))
+    except ValueError:
+        return None
+
+    cache_key = f"{sid}:{safe_id}"
+    cached = ITEMS.get(cache_key)
+    if cached and cached["orig_path"].exists():
+        return cached
+
+    orig_path = _find_orig_file(safe_id, sid)
+    if not orig_path:
+        return None
+
+    item = _build_item_dict(orig_path)
+    if item:
+        ITEMS[cache_key] = item
     return item
+
+
+def _prune_stale_files(max_age_sec: int = 6 * 3600):
+    """Remove old temporary files on cloud deployments so ephemeral disk stays bounded."""
+    cutoff = time.time() - max_age_sec
+    for root_dir in (UPLOAD_DIR, CLEANED_DIR, THUMBS_DIR):
+        for p in root_dir.rglob("*"):
+            if p.is_file():
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for d in root_dir.iterdir():
+            if d.is_dir():
+                try:
+                    if not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
 
 
 @app.route("/healthz")
@@ -111,8 +199,36 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/api/items", methods=["GET"])
+def list_items():
+    sid = _get_session_id()
+    files = []
+    sess_upload_dir = UPLOAD_DIR / sid
+    if sess_upload_dir.exists():
+        files.extend(p for p in sess_upload_dir.iterdir() if p.is_file())
+    if sid == "local":
+        files.extend(p for p in UPLOAD_DIR.iterdir() if p.is_file())
+
+    files.sort(key=lambda p: p.stat().st_mtime)
+    client_items = []
+    for orig_path in files:
+        item = _build_item_dict(orig_path)
+        if item:
+            ITEMS[f"{sid}:{item['id']}"] = item
+            client_items.append(_to_client_item(item))
+
+    return jsonify({"items": client_items})
+
+
 @app.route("/api/upload", methods=["POST"])
 def upload_files():
+    if LOW_MEM_MODE:
+        _prune_stale_files()
+
+    sid = _get_session_id()
+    sess_upload_dir = UPLOAD_DIR / sid
+    sess_upload_dir.mkdir(parents=True, exist_ok=True)
+
     uploaded_files = request.files.getlist("files")
     if not uploaded_files:
         return jsonify({"error": "No files provided"}), 400
@@ -127,53 +243,32 @@ def upload_files():
 
         item_id = str(uuid.uuid4())
         save_name = f"{item_id}_{filename}"
-        orig_path = UPLOAD_DIR / save_name
+        orig_path = sess_upload_dir / save_name
         file.save(str(orig_path))
 
-        # Read image header dimensions instantaneously without decoding full 2K pixels
-        try:
-            with Image.open(orig_path) as im:
-                w, h = im.size
-        except Exception:
+        item = _build_item_dict(orig_path)
+        if not item:
             orig_path.unlink(missing_ok=True)
             continue
 
-        size = orig_path.stat().st_size
-
-        ITEMS[item_id] = {
-            "id": item_id,
-            "filename": filename,
-            "orig_path": orig_path,
-            "clean_path": None,
-            "w": w,
-            "h": h,
-            "size": size,
-        }
-
-        results.append({
-            "id": item_id,
-            "filename": filename,
-            "originalUrl": f"/api/image/uploads/{orig_path.name}",
-            "thumbUrl": f"/api/thumb/uploads/{orig_path.name}",
-            "width": w,
-            "height": h,
-            "size": size,
-        })
+        ITEMS[f"{sid}:{item_id}"] = item
+        results.append(_to_client_item(item))
 
     return jsonify({"uploaded": results})
 
 
 @app.route("/api/process", methods=["POST"])
 def process_image():
+    sid = _get_session_id()
     data = request.get_json() or {}
     item_id = data.get("id")
-    item = _resolve_item(item_id)
+    item = _resolve_item(item_id, sid)
     if not item:
         return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
 
     orig_path = item["orig_path"]
-    clean_name = f"clean_{orig_path.name}"
-    clean_path = CLEANED_DIR / clean_name
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Serialize AI inference so peak RAM stays minimal on 512MB cloud tiers
     with PROCESS_LOCK:
@@ -192,30 +287,34 @@ def process_image():
         del img, mask, cleaned
         gc.collect()
 
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
     item["clean_path"] = clean_path
+    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}"
+    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}"
+    item["status"] = "done"
 
     return jsonify({
         "success": True,
         "id": item_id,
-        "cleanedUrl": f"/api/image/cleaned/{clean_path.name}",
-        "cleanedThumbUrl": f"/api/thumb/cleaned/{clean_path.name}",
+        "cleanedUrl": item["cleanedUrl"],
+        "cleanedThumbUrl": item["cleanedThumbUrl"],
     })
 
 
-@app.route("/api/image/<folder>/<filename>")
+@app.route("/api/image/<folder>/<path:filename>")
 def get_image(folder, filename):
     safe_folder = UPLOAD_DIR if folder == "uploads" else CLEANED_DIR
     return send_from_directory(str(safe_folder), filename)
 
 
-@app.route("/api/thumb/<folder>/<filename>")
+@app.route("/api/thumb/<folder>/<path:filename>")
 def get_thumb(folder, filename):
-    safe_folder = UPLOAD_DIR if folder == "uploads" else CLEANED_DIR
-    src_path = safe_folder / filename
-    if not src_path.exists():
+    safe_folder = (UPLOAD_DIR if folder == "uploads" else CLEANED_DIR).resolve()
+    src_path = (safe_folder / filename).resolve()
+    if not src_path.is_relative_to(safe_folder) or not src_path.is_file():
         return jsonify({"error": "Not found"}), 404
 
-    thumb_name = f"{folder}_{filename}.jpg"
+    thumb_name = _thumb_name(folder, filename)
     thumb_path = THUMBS_DIR / thumb_name
     if not thumb_path.exists():
         with THUMB_LOCK:
@@ -233,13 +332,47 @@ def get_thumb(folder, filename):
     return send_from_directory(str(THUMBS_DIR), thumb_name)
 
 
+def _safe_unlink(path: Path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@app.route("/api/item/<item_id>", methods=["DELETE"])
+def delete_item(item_id):
+    sid = _get_session_id()
+    try:
+        safe_id = str(uuid.UUID(item_id))
+    except ValueError:
+        return jsonify({"error": "Invalid image ID"}), 400
+
+    ITEMS.pop(f"{sid}:{safe_id}", None)
+    orig_path = _find_orig_file(safe_id, sid)
+    if orig_path:
+        rel_orig = orig_path.relative_to(UPLOAD_DIR).as_posix()
+        _safe_unlink(THUMBS_DIR / _thumb_name("uploads", rel_orig))
+        clean_path = _clean_path_for(orig_path)
+        if clean_path.exists():
+            rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+            _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+            _safe_unlink(clean_path)
+        _safe_unlink(orig_path)
+
+    return jsonify({"success": True})
+
+
 @app.route("/api/download-all")
 def download_all():
-    # Collect all cleaned images from disk so multi-worker setups work reliably
-    cleaned_files = sorted(
-        [p for p in CLEANED_DIR.iterdir() if p.is_file() and p.name.startswith("clean_")],
-        key=lambda p: p.stat().st_mtime,
-    )
+    sid = _get_session_id()
+    cleaned_files = []
+    sess_clean_dir = CLEANED_DIR / sid
+    if sess_clean_dir.exists():
+        cleaned_files.extend(p for p in sess_clean_dir.iterdir() if p.is_file() and p.name.startswith("clean_"))
+    if sid == "local":
+        cleaned_files.extend(p for p in CLEANED_DIR.iterdir() if p.is_file() and p.name.startswith("clean_"))
+
+    cleaned_files.sort(key=lambda p: p.stat().st_mtime)
     if not cleaned_files:
         return jsonify({"error": "No cleaned images to download"}), 400
 
@@ -274,11 +407,28 @@ def download_all():
 
 @app.route("/api/clear", methods=["POST"])
 def clear_all():
-    for folder in (UPLOAD_DIR, CLEANED_DIR, THUMBS_DIR):
-        for f in folder.iterdir():
-            if f.is_file():
-                f.unlink(missing_ok=True)
-    ITEMS.clear()
+    sid = _get_session_id()
+
+    for root_dir in (UPLOAD_DIR, CLEANED_DIR):
+        sess_dir = root_dir / sid
+        if sess_dir.exists():
+            shutil.rmtree(sess_dir, ignore_errors=True)
+        if sid == "local":
+            for f in root_dir.iterdir():
+                if f.is_file():
+                    _safe_unlink(f)
+
+    # Remove thumbnails for this session (and all thumbs if local)
+    if sid == "local":
+        for f in THUMBS_DIR.glob("*.jpg"):
+            _safe_unlink(f)
+    else:
+        for prefix in (f"uploads_{sid}_", f"cleaned_{sid}_"):
+            for f in THUMBS_DIR.glob(f"{prefix}*.jpg"):
+                _safe_unlink(f)
+
+    for k in [k for k in ITEMS if k.startswith(f"{sid}:")]:
+        ITEMS.pop(k, None)
     gc.collect()
     return jsonify({"success": True})
 

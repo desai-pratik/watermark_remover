@@ -344,6 +344,49 @@
 
     // Upload Files to backend in small batches (prevents size-limit/timeout errors on 50+ photos)
     const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    function getSessionId() {
+      if (isLocalHost) return 'local';
+      let sid = localStorage.getItem('wm_session_id');
+      if (!sid) {
+        sid = (window.crypto && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('wm_session_id', sid);
+      }
+      return sid;
+    }
+    const sessionId = getSessionId();
+
+    function normalizeServerItem(item) {
+      return {
+        id: item.id,
+        filename: item.filename,
+        originalUrl: item.originalUrl,
+        thumbUrl: item.thumbUrl || item.originalUrl,
+        cleanedUrl: item.cleanedUrl || null,
+        cleanedThumbUrl: item.cleanedThumbUrl || item.cleanedUrl || null,
+        status: item.status === 'done' ? 'done' : 'pending',
+        size: item.size || 0,
+        width: item.width || 0,
+        height: item.height || 0
+      };
+    }
+
+    async function loadExistingItems() {
+      try {
+        const res = await fetch('/api/items', {
+          headers: { 'X-Session-ID': sessionId }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          images = data.items.map(normalizeServerItem);
+          updateUI();
+        }
+      } catch (err) {
+        console.warn('Could not restore session items:', err);
+      }
+    }
 
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
@@ -368,6 +411,7 @@
 
               const res = await fetch('/api/upload', {
                 method: 'POST',
+                headers: { 'X-Session-ID': sessionId },
                 body: formData
               });
 
@@ -385,18 +429,7 @@
 
               if (data.uploaded) {
                 data.uploaded.forEach(item => {
-                  const imgObj = {
-                    id: item.id,
-                    filename: item.filename,
-                    originalUrl: item.originalUrl,
-                    thumbUrl: item.thumbUrl || item.originalUrl,
-                    cleanedUrl: null,
-                    cleanedThumbUrl: null,
-                    status: 'pending',
-                    size: item.size,
-                    width: item.width,
-                    height: item.height
-                  };
+                  const imgObj = normalizeServerItem(item);
                   images.push(imgObj);
                   appendCard(imgObj);
                 });
@@ -536,7 +569,10 @@
       try {
         const res = await fetch('/api/process', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-ID': sessionId
+          },
           body: JSON.stringify({ id: img.id })
         });
         const data = await parseJsonSafe(res);
@@ -586,7 +622,10 @@
           try {
             const res = await fetch('/api/process', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Session-ID': sessionId
+              },
               body: JSON.stringify({ id: img.id })
             });
             const data = await parseJsonSafe(res);
@@ -640,20 +679,24 @@
 
     // Download All ZIP
     btnDownloadAll.addEventListener('click', () => {
-      window.location.href = '/api/download-all';
+      window.location.href = '/api/download-all?sid=' + encodeURIComponent(sessionId);
     });
 
     // Clear All
     btnClear.addEventListener('click', async () => {
       if (confirm('Clear all uploaded and cleaned images?')) {
-        await fetch('/api/clear', { method: 'POST' });
+        await fetch('/api/clear', {
+          method: 'POST',
+          headers: { 'X-Session-ID': sessionId }
+        });
         images = [];
+        closePreview();
         updateUI();
       }
     });
 
-    // Remove single image
-    function removeImage(id) {
+    // Remove single image (also deletes from uploads/cleaned on server)
+    async function removeImage(id) {
       const idx = images.findIndex(i => i.id === id);
       images = images.filter(i => i.id !== id);
       updateUI();
@@ -667,6 +710,14 @@
           renderModalGalleryStrip();
           updateModalMeta();
         }
+      }
+      try {
+        await fetch('/api/item/' + encodeURIComponent(id), {
+          method: 'DELETE',
+          headers: { 'X-Session-ID': sessionId }
+        });
+      } catch (err) {
+        console.warn('Failed to delete item on server:', err);
       }
     }
 
@@ -903,6 +954,9 @@
       if (!isSliding || !e.touches[0]) return;
       updateSliderFromClientX(e.touches[0].clientX);
     });
+
+    // Restore uploaded/cleaned images for this session on page load/reload
+    loadExistingItems();
   </script>
 </body>
 
