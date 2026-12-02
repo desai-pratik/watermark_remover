@@ -343,10 +343,12 @@
     });
 
     // Upload Files to backend in small batches (prevents size-limit/timeout errors on 50+ photos)
+    const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
       const total = files.length;
-      const BATCH_SIZE = 5;
+      const BATCH_SIZE = isLocalHost ? 5 : 2;
       let uploadedCount = 0;
 
       // Show loading state in dropzone subtext
@@ -513,6 +515,15 @@
       images.forEach(img => appendCard(img));
     }
 
+    async function parseJsonSafe(res) {
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { error: `Server returned status ${res.status}` };
+      }
+    }
+
     // Process a single image
     async function processSingle(id) {
       const img = images.find(i => i.id === id);
@@ -528,14 +539,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: img.id })
         });
-        const data = await res.json();
-        if (data.success) {
+        const data = await parseJsonSafe(res);
+        if (res.ok && data.success) {
           img.cleanedUrl = data.cleanedUrl;
           img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
           img.status = 'done';
         } else {
           img.status = 'pending';
-          alert('Failed to process ' + img.filename + ': ' + data.error);
+          alert('Failed to process ' + img.filename + ': ' + (data.error || `HTTP ${res.status}`));
         }
       } catch (err) {
         img.status = 'pending';
@@ -545,7 +556,7 @@
       updateStats();
     }
 
-    // Process all pending images in parallel (3 concurrent workers)
+    // Process all pending images (3 parallel locally, sequential on cloud hosts to save RAM)
     async function processAll() {
       const pendingList = images.filter(img => img.status === 'pending');
       if (pendingList.length === 0 || isProcessing) return;
@@ -557,15 +568,17 @@
       let completedCount = 0;
       let finishedCount = 0;
       let nextIndex = 0;
+      let abortBatch = false;
+      let lastError = null;
       const total = pendingList.length;
-      const CONCURRENCY = Math.min(3, total);
+      const CONCURRENCY = isLocalHost ? Math.min(3, total) : 1;
 
       progressBar.style.width = '0%';
       progressPercent.textContent = '0%';
-      progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images (fast parallel AI)...`;
+      progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images...`;
 
       async function worker() {
-        while (nextIndex < total) {
+        while (nextIndex < total && !abortBatch) {
           const img = pendingList[nextIndex++];
           img.status = 'processing';
           updateSingleCard(img);
@@ -576,17 +589,22 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ id: img.id })
             });
-            const data = await res.json();
-            if (data.success) {
+            const data = await parseJsonSafe(res);
+            if (res.ok && data.success) {
               img.cleanedUrl = data.cleanedUrl;
               img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
               img.status = 'done';
               completedCount++;
             } else {
               img.status = 'pending';
+              lastError = data.error || `HTTP ${res.status}`;
+              if (res.status === 404) {
+                abortBatch = true;
+              }
             }
           } catch (err) {
             img.status = 'pending';
+            lastError = err.message;
           }
 
           finishedCount++;
@@ -601,6 +619,10 @@
       }
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+      if (abortBatch && lastError) {
+        alert('Batch stopped: ' + lastError + '\nPlease re-upload your images if the server restarted.');
+      }
 
       progressBar.style.width = '100%';
       progressPercent.textContent = '100%';
@@ -732,6 +754,17 @@
       modalNext.disabled = idx >= images.length - 1;
 
       const isDone = img.status === 'done';
+      imgBefore.onerror = () => {
+        if (img.thumbUrl && imgBefore.src !== new URL(img.thumbUrl, window.location.origin).href) {
+          imgBefore.src = img.thumbUrl;
+        }
+      };
+      imgAfter.onerror = () => {
+        const fallback = img.cleanedThumbUrl || img.thumbUrl;
+        if (fallback && imgAfter.src !== new URL(fallback, window.location.origin).href) {
+          imgAfter.src = fallback;
+        }
+      };
       imgBefore.src = img.originalUrl;
       imgAfter.src = img.cleanedUrl || img.originalUrl;
       btnDownloadCurrent.href = img.cleanedUrl || img.originalUrl;

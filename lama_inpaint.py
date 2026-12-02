@@ -25,7 +25,11 @@ class LamaInpainter:
                 import onnxruntime as ort
 
                 opts = ort.SessionOptions()
-                opts.intra_op_num_threads = 4
+                low_mem = bool(os.environ.get("RENDER") or os.environ.get("LOW_MEM") == "1")
+                opts.intra_op_num_threads = 1 if low_mem else 4
+                opts.inter_op_num_threads = 1
+                if low_mem:
+                    opts.enable_cpu_mem_arena = False
                 opts.log_severity_level = 3
                 # Only Carve/lama.onnx hits the DFT shape-inference bug; 2025jan supports ORT_ENABLE_ALL!
                 if os.path.basename(self.model_path) == "lama.onnx":

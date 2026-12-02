@@ -4,20 +4,22 @@ Web UI Studio for Bulk Watermark Removal with Seamless Texture Synthesis.
 Run:
     python app.py
 """
+import gc
 import io
 import os
 import sys
+import threading
 import uuid
 import zipfile
 import webbrowser
 from pathlib import Path
 
-# Thread limits to prevent OpenBLAS issues on Windows
+# Thread limits to prevent OpenBLAS issues on Windows and reduce RAM on cloud hosts
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
 import cv2
-cv2.setNumThreads(4)
+cv2.setNumThreads(1)
 import numpy as np
 from PIL import Image
 from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
@@ -44,9 +46,59 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 def handle_too_large(e):
     return jsonify({"error": "Upload batch too large"}), 413
 
-# In-memory database of uploaded items
+# In-memory database of uploaded items (backed by disk lookup for multi-worker resilience)
 # { id: { "filename": str, "orig_path": Path, "clean_path": Path, "w": int, "h": int, "size": int } }
 ITEMS = {}
+PROCESS_LOCK = threading.Lock()
+THUMB_LOCK = threading.Lock()
+
+
+def _resolve_item(item_id):
+    if not item_id or not isinstance(item_id, str):
+        return None
+    if item_id in ITEMS:
+        item = ITEMS[item_id]
+        if item["orig_path"] and item["orig_path"].exists():
+            return item
+
+    # Validate UUID-like id to prevent glob injection
+    try:
+        safe_id = str(uuid.UUID(item_id))
+    except ValueError:
+        return None
+
+    matches = list(UPLOAD_DIR.glob(f"{safe_id}_*"))
+    if not matches:
+        return None
+
+    orig_path = matches[0]
+    filename = orig_path.name[len(safe_id) + 1:] or orig_path.name
+    clean_path = CLEANED_DIR / f"clean_{orig_path.name}"
+    if not clean_path.exists():
+        clean_path = None
+
+    try:
+        with Image.open(orig_path) as im:
+            w, h = im.size
+    except Exception:
+        w, h = 0, 0
+
+    item = {
+        "id": safe_id,
+        "filename": filename,
+        "orig_path": orig_path,
+        "clean_path": clean_path,
+        "w": w,
+        "h": h,
+        "size": orig_path.stat().st_size,
+    }
+    ITEMS[safe_id] = item
+    return item
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"status": "ok"})
 
 
 @app.route("/")
@@ -110,26 +162,30 @@ def upload_files():
 def process_image():
     data = request.get_json() or {}
     item_id = data.get("id")
-    if not item_id or item_id not in ITEMS:
-        return jsonify({"error": "Invalid image ID"}), 404
+    item = _resolve_item(item_id)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
 
-    item = ITEMS[item_id]
     orig_path = item["orig_path"]
-
-    img = cv2.imread(str(orig_path))
-    if img is None:
-        return jsonify({"error": "Could not read image file"}), 500
-
-    # 1. Generate precision mask for both watermark star and brand logos
-    mask = full_watermark_and_logo_mask(img)
-
-    # 2. Run AI Generative Erase (LaMa ONNX, zero background alteration)
-    cleaned = inpaint(img, mask, method="lama")
-
-    # 3. Save cleaned output
     clean_name = f"clean_{orig_path.name}"
     clean_path = CLEANED_DIR / clean_name
-    cv2.imwrite(str(clean_path), cleaned)
+
+    # Serialize AI inference so peak RAM stays minimal on 512MB cloud tiers
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
+
+        # 1. Generate precision mask for both watermark star and brand logos
+        mask = full_watermark_and_logo_mask(img)
+
+        # 2. Run AI Generative Erase (LaMa ONNX, zero background alteration)
+        cleaned = inpaint(img, mask, method="lama")
+
+        # 3. Save cleaned output and immediately release large 2K arrays
+        cv2.imwrite(str(clean_path), cleaned)
+        del img, mask, cleaned
+        gc.collect()
 
     item["clean_path"] = clean_path
 
@@ -157,31 +213,41 @@ def get_thumb(folder, filename):
     thumb_name = f"{folder}_{filename}.jpg"
     thumb_path = THUMBS_DIR / thumb_name
     if not thumb_path.exists():
-        try:
-            with Image.open(src_path) as im:
-                im = im.convert("RGB")
-                im.thumbnail((420, 420), Image.Resampling.BILINEAR)
-                im.save(thumb_path, format="JPEG", quality=82)
-        except Exception:
-            return send_from_directory(str(safe_folder), filename)
+        with THUMB_LOCK:
+            if not thumb_path.exists():
+                try:
+                    with Image.open(src_path) as im:
+                        im.draft("RGB", (420, 420))
+                        im = im.convert("RGB")
+                        im.thumbnail((420, 420), Image.Resampling.BILINEAR)
+                        im.save(thumb_path, format="JPEG", quality=82)
+                    gc.collect()
+                except Exception:
+                    return send_from_directory(str(safe_folder), filename)
 
     return send_from_directory(str(THUMBS_DIR), thumb_name)
 
 
 @app.route("/api/download-all")
 def download_all():
-    # Collect all cleaned images
-    cleaned_items = [item for item in ITEMS.values() if item["clean_path"] and item["clean_path"].exists()]
-    if not cleaned_items:
+    # Collect all cleaned images from disk so multi-worker setups work reliably
+    cleaned_files = sorted(
+        [p for p in CLEANED_DIR.iterdir() if p.is_file() and p.name.startswith("clean_")],
+        key=lambda p: p.stat().st_mtime,
+    )
+    if not cleaned_files:
         return jsonify({"error": "No cleaned images to download"}), 400
 
     memory_file = io.BytesIO()
     seen_names = {}
     # Use ZIP_STORED because PNG/JPG are already compressed (~10x faster ZIP generation)
     with zipfile.ZipFile(memory_file, "w", zipfile.ZIP_STORED) as zf:
-        for item in cleaned_items:
-            clean_file = item["clean_path"]
-            base_arc = f"clean_{item['filename']}"
+        for clean_file in cleaned_files:
+            # Strip clean_<uuid>_ prefix when present
+            raw_name = clean_file.name[len("clean_"):]
+            parts = raw_name.split("_", 1)
+            orig_name = parts[1] if len(parts) == 2 and len(parts[0]) == 36 else raw_name
+            base_arc = f"clean_{orig_name}"
             if base_arc in seen_names:
                 seen_names[base_arc] += 1
                 stem = Path(base_arc).stem
@@ -203,14 +269,12 @@ def download_all():
 
 @app.route("/api/clear", methods=["POST"])
 def clear_all():
-    for item in ITEMS.values():
-        if item["orig_path"] and item["orig_path"].exists():
-            item["orig_path"].unlink(missing_ok=True)
-        if item["clean_path"] and item["clean_path"].exists():
-            item["clean_path"].unlink(missing_ok=True)
-    for f in THUMBS_DIR.glob("*.jpg"):
-        f.unlink(missing_ok=True)
+    for folder in (UPLOAD_DIR, CLEANED_DIR, THUMBS_DIR):
+        for f in folder.iterdir():
+            if f.is_file():
+                f.unlink(missing_ok=True)
     ITEMS.clear()
+    gc.collect()
     return jsonify({"success": True})
 
 

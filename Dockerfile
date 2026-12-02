@@ -4,6 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
+    WEB_CONCURRENCY=1 \
+    LOW_MEM=1 \
     PORT=7860
 
 RUN useradd -m -u 1000 user
@@ -21,4 +23,4 @@ RUN mkdir -p uploads cleaned thumbs && chown -R user:user /app
 USER user
 EXPOSE 7860
 
-CMD ["sh", "-c", "gunicorn --workers 1 --threads 4 --timeout 180 --bind 0.0.0.0:${PORT} app:app"]
+CMD ["sh", "-c", "gunicorn --workers 1 --threads 2 --timeout 180 --bind 0.0.0.0:${PORT} app:app"]
