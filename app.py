@@ -262,6 +262,7 @@ def process_image():
     sid = _get_session_id()
     data = request.get_json() or {}
     item_id = data.get("id")
+    retry = bool(data.get("retry"))
     item = _resolve_item(item_id, sid)
     if not item:
         return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
@@ -269,6 +270,7 @@ def process_image():
     orig_path = item["orig_path"]
     clean_path = _clean_path_for(orig_path)
     clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
 
     # Serialize AI inference so peak RAM stays minimal on 512MB cloud tiers
     with PROCESS_LOCK:
@@ -276,21 +278,22 @@ def process_image():
         if img is None:
             return jsonify({"error": "Could not read image file"}), 500
 
-        # 1. Generate precision mask for both watermark star and brand logos
-        mask = full_watermark_and_logo_mask(img)
+        # 1. Generate mask (retry mode widens coverage & lowers detection thresholds)
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
 
-        # 2. Run Erase engine (LaMa locally / >=1GB RAM, memory-light textured NS on 512MB cloud tiers)
-        cleaned = inpaint(img, mask, method=INPAINT_METHOD)
+        # 2. Run Erase engine (2-pass refinement when retry=True)
+        cleaned = inpaint(img, mask, method=INPAINT_METHOD, enhanced=retry)
 
-        # 3. Save cleaned output and immediately release large 2K arrays
+        # 3. Save cleaned output, clear stale thumbnail, and release large 2K arrays
         cv2.imwrite(str(clean_path), cleaned)
+        _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
         del img, mask, cleaned
         gc.collect()
 
-    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+    ver = int(time.time() * 1000)
     item["clean_path"] = clean_path
-    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}"
-    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}"
+    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}?v={ver}"
+    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}?v={ver}"
     item["status"] = "done"
 
     return jsonify({

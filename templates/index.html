@@ -279,6 +279,10 @@
             class="hidden px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-indigo-300 font-medium flex items-center gap-1.5 transition">
             <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark
           </button>
+          <button id="btnModalRetry" type="button" title="Re-erase with wider mask & 2-pass refinement"
+            class="hidden px-3.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-medium flex items-center gap-1.5 transition disabled:opacity-50">
+            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Retry (Better Erase)
+          </button>
           <a id="btnDownloadCurrent" href="#" download
             class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium flex items-center gap-1.5 transition">
             <i data-lucide="download" class="w-3.5 h-3.5"></i> <span id="btnDownloadCurrentLabel">Download Cleaned Image</span>
@@ -511,6 +515,9 @@
               <button onclick="openPreview('${img.id}')" class="py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center justify-center gap-1 transition">
                 <i data-lucide="split-square-vertical" class="w-3.5 h-3.5"></i> Compare
               </button>
+              <button onclick="processSingle('${img.id}', true)" class="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition" title="Retry with better erase">
+                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+              </button>
             ` : `
               <button onclick="processSingle('${img.id}')" class="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-400 text-xs font-medium flex items-center justify-center gap-1 transition">
                 <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark
@@ -557,11 +564,12 @@
       }
     }
 
-    // Process a single image
-    async function processSingle(id) {
+    // Process a single image (or retry with stronger 2-pass erase when retry=true)
+    async function processSingle(id, retry = false) {
       const img = images.find(i => i.id === id);
       if (!img || img.status === 'processing') return;
 
+      const prevStatus = img.status;
       img.status = 'processing';
       updateSingleCard(img);
       updateStats();
@@ -573,7 +581,7 @@
             'Content-Type': 'application/json',
             'X-Session-ID': sessionId
           },
-          body: JSON.stringify({ id: img.id })
+          body: JSON.stringify({ id: img.id, retry })
         });
         const data = await parseJsonSafe(res);
         if (res.ok && data.success) {
@@ -581,11 +589,11 @@
           img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
           img.status = 'done';
         } else {
-          img.status = 'pending';
+          img.status = prevStatus === 'done' ? 'done' : 'pending';
           alert('Failed to process ' + img.filename + ': ' + (data.error || `HTTP ${res.status}`));
         }
       } catch (err) {
-        img.status = 'pending';
+        img.status = prevStatus === 'done' ? 'done' : 'pending';
         alert('Error: ' + err.message);
       }
       updateSingleCard(img);
@@ -732,6 +740,7 @@
     const modalThumbStrip = document.getElementById('modalThumbStrip');
     const modalLegend = document.getElementById('modalLegend');
     const btnModalProcess = document.getElementById('btnModalProcess');
+    const btnModalRetry = document.getElementById('btnModalRetry');
     const imgBefore = document.getElementById('imgBefore');
     const imgAfter = document.getElementById('imgAfter');
     const clipAfter = document.getElementById('clipAfter');
@@ -828,10 +837,15 @@
           <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
         `;
         btnModalProcess.classList.add('hidden');
+        btnModalRetry.classList.remove('hidden');
+        btnModalRetry.disabled = false;
+        btnModalRetry.innerHTML = `<i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Retry (Better Erase)`;
+        lucide.createIcons({ nodes: [btnModalRetry] });
       } else {
         modalLegend.innerHTML = `
           <span class="w-2 h-2 rounded-full bg-amber-400"></span> Original preview (not yet cleaned)
         `;
+        btnModalRetry.classList.add('hidden');
         btnModalProcess.classList.remove('hidden');
         btnModalProcess.disabled = img.status === 'processing';
         btnModalProcess.innerHTML = img.status === 'processing'
@@ -890,7 +904,10 @@
       navigateGallery(1);
     });
     btnModalProcess.addEventListener('click', () => {
-      if (currentPreviewId) processSingle(currentPreviewId);
+      if (currentPreviewId) processSingle(currentPreviewId, false);
+    });
+    btnModalRetry.addEventListener('click', () => {
+      if (currentPreviewId) processSingle(currentPreviewId, true);
     });
     modalClose.addEventListener('click', closePreview);
     modal.addEventListener('click', (e) => {

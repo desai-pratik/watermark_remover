@@ -89,7 +89,7 @@ class LamaInpainter:
         interp_up = cv2.INTER_LANCZOS4 if (ph > 512 or pw > 512) else cv2.INTER_LINEAR
         return cv2.resize(out_512, (pw, ph), interpolation=interp_up)
 
-    def inpaint(self, img_bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    def inpaint(self, img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False) -> np.ndarray:
         """
         Seamlessly erase masked regions using LaMa AI neural inpainting.
         Unmasked pixels remain 100% untouched.
@@ -129,7 +129,7 @@ class LamaInpainter:
 
             # Choose a square crop size S:
             # Prefer exact 512x512 (1:1 native pixels, zero resize blur) whenever mask + margin fits!
-            margin = max(64, int(max(bw, bh) * 0.35))
+            margin = max(96 if enhanced else 64, int(max(bw, bh) * (0.55 if enhanced else 0.35)))
             needed = max(bw, bh) + 2 * margin
             S = 512 if needed <= 512 else min(max(img_h, img_w), needed)
 
@@ -145,6 +145,9 @@ class LamaInpainter:
                 patch_img = result_img[y1:y2, x1:x2]
                 patch_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
                 inpainted_patch = self.inpaint_patch(patch_img, patch_mask)
+                if enhanced:
+                    # Refinement pass using pass-1 output as context to erase faint ghost edges
+                    inpainted_patch = self.inpaint_patch(inpainted_patch, patch_mask)
             else:
                 # Image smaller than S: pad with reflection
                 x1 = max(0, cx - S // 2)
@@ -158,13 +161,18 @@ class LamaInpainter:
                 padded_img = cv2.copyMakeBorder(sub_img, 0, pad_b, 0, pad_r, cv2.BORDER_REFLECT_101)
                 padded_mask = cv2.copyMakeBorder(sub_mask, 0, pad_b, 0, pad_r, cv2.BORDER_CONSTANT, value=0)
                 inpainted_full = self.inpaint_patch(padded_img, padded_mask)
+                if enhanced:
+                    inpainted_full = self.inpaint_patch(inpainted_full, padded_mask)
                 inpainted_patch = inpainted_full[:sub_img.shape[0], :sub_img.shape[1]]
                 patch_img = sub_img
                 patch_mask = sub_mask
 
-            # Paste 100% of neural AI pixels inside the mask so no ghost edges remain,
-            # and keep every unmasked pixel outside the mask 100.0% untouched.
-            alpha = (patch_mask > 0).astype(np.float32)[:, :, np.newaxis]
+            # Keep every unmasked pixel outside the mask 100.0% untouched.
+            if enhanced:
+                alpha_raw = (patch_mask > 0).astype(np.float32)
+                alpha = np.where(patch_mask > 0, cv2.GaussianBlur(alpha_raw, (5, 5), 1.0), 0.0)[:, :, np.newaxis]
+            else:
+                alpha = (patch_mask > 0).astype(np.float32)[:, :, np.newaxis]
 
             blended = (
                 inpainted_patch.astype(np.float32) * alpha

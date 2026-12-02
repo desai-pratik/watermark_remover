@@ -52,7 +52,7 @@ def _load_ai_badge_template():
 AI_BADGE_TEMPLATE = _load_ai_badge_template()
 
 
-def detect_ai_badge_mask(img):
+def detect_ai_badge_mask(img, enhanced=False):
     """Detect the translucent 'AI' pill badge in the bottom-right corner if present."""
     h, w = img.shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
@@ -79,9 +79,11 @@ def detect_ai_badge_mask(img):
             best_score = mv
             best_box = (roi_x + ml[0], roi_y + ml[1], tw, th)
 
-    if best_score >= 0.56 and best_box is not None:
+    thresh = 0.45 if enhanced else 0.56
+    if best_score >= thresh and best_box is not None:
         bx, by, bw, bh = best_box
-        pad = max(4, int(round(4 * base_scale)))
+        pad_px = 8 if enhanced else 4
+        pad = max(pad_px, int(round(pad_px * base_scale)))
         x1 = max(0, bx - pad)
         y1 = max(0, by - pad)
         x2 = min(w, bx + bw + pad)
@@ -92,7 +94,7 @@ def detect_ai_badge_mask(img):
     return mask
 
 
-def gemini_mask(shape, img=None, has_ai_badge=False):
+def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
     """
     Generate tight pixel-accurate mask for the 4-pointed Gemini/Imagen sparkle watermark (✦).
     Checks both the standard Imagen position (0.833w, 0.833h) and extreme bottom-right edge.
@@ -103,7 +105,8 @@ def gemini_mask(shape, img=None, has_ai_badge=False):
     star = cv2.resize(SPARKLE_TEMPLATE, (star_dim, star_dim), interpolation=cv2.INTER_AREA)
 
     _, star_bin = cv2.threshold(star, 127, 255, cv2.THRESH_BINARY)
-    dil_sz = max(3, int(round(base_dim / 512.0)) * 2 + 1)
+    dil_base = base_dim / 320.0 if enhanced else base_dim / 512.0
+    dil_sz = max(5 if enhanced else 3, int(round(dil_base)) * 2 + 1)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz))
     star_tight = cv2.dilate(star_bin, k)
 
@@ -122,7 +125,7 @@ def gemini_mask(shape, img=None, has_ai_badge=False):
         if roi_g.shape[0] >= star_dim and roi_g.shape[1] >= star_dim:
             res = cv2.matchTemplate(roi_g, star.astype(np.float32), cv2.TM_CCOEFF_NORMED)
             _, score, _, _ = cv2.minMaxLoc(res)
-            place_primary = score >= 0.50
+            place_primary = score >= (0.38 if enhanced else 0.50)
 
     if place_primary:
         x1 = cx - star_tight.shape[1] // 2
@@ -139,18 +142,21 @@ def gemini_mask(shape, img=None, has_ai_badge=False):
         x2, y2 = min(w, x2), min(h, y2)
         mask[y1:y2, x1:x2] = star_tight[sy1:sy2, sx1:sx2]
 
-    # Also check extreme bottom-right edge (x > 0.88w, y > 0.88h) for standard Gemini corner star
+    # Also check extreme bottom-right edge for standard Gemini corner star
     if img is not None:
-        ex, ey = int(w * 0.88), int(h * 0.88)
+        edge_frac = 0.84 if enhanced else 0.88
+        ex, ey = int(w * edge_frac), int(h * edge_frac)
         roi_e = cv2.cvtColor(img[ey:, ex:], cv2.COLOR_BGR2GRAY).astype(np.float32)
-        for frac in (0.035, 0.048, 0.062):
+        fracs = (0.030, 0.035, 0.048, 0.062, 0.075) if enhanced else (0.035, 0.048, 0.062)
+        edge_thresh = 0.48 if enhanced else 0.62
+        for frac in fracs:
             es = max(16, int(base_dim * frac))
             if es >= roi_e.shape[0] or es >= roi_e.shape[1]:
                 continue
             ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
             res = cv2.matchTemplate(roi_e, ts, cv2.TM_CCOEFF_NORMED)
             _, mv, _, ml = cv2.minMaxLoc(res)
-            if mv >= 0.62:
+            if mv >= edge_thresh:
                 _, sb = cv2.threshold(ts.astype(np.uint8), 127, 255, cv2.THRESH_BINARY)
                 sb = cv2.dilate(sb, k)
                 px1, py1 = ex + ml[0], ey + ml[1]
@@ -297,7 +303,7 @@ def detect_dark_header_text_mask(img):
     return mask
 
 
-def full_watermark_and_logo_mask(img):
+def full_watermark_and_logo_mask(img, enhanced=False):
     """
     Detects:
       1. ✦ Sparkle watermark (and 'AI' corner badge if present)
@@ -305,20 +311,28 @@ def full_watermark_and_logo_mask(img):
       3. Editorial bright header text on dark headers (e.g., LUXE BRIDE)
     Leaves all jewelry, cords, pearls, and clean backgrounds completely untouched.
     """
-    ai_mask = detect_ai_badge_mask(img)
+    ai_mask = detect_ai_badge_mask(img, enhanced=enhanced)
     has_ai = bool(np.any(ai_mask > 0))
 
-    star_mask = gemini_mask(img.shape, img=img, has_ai_badge=has_ai)
+    star_mask = gemini_mask(img.shape, img=img, has_ai_badge=has_ai, enhanced=enhanced)
     lid_mask = detect_box_lid_logo_mask(img)
     header_mask = detect_dark_header_text_mask(img)
 
     mask = cv2.bitwise_or(star_mask, ai_mask)
     mask = cv2.bitwise_or(mask, lid_mask)
     mask = cv2.bitwise_or(mask, header_mask)
+
+    if enhanced and np.any(mask > 0):
+        # Expand mask slightly on retry to eliminate faint halos or anti-aliased fringes
+        h, w = img.shape[:2]
+        halo_sz = max(5, int(round(min(h, w) * 0.005)) | 1)
+        k_halo = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (halo_sz, halo_sz))
+        mask = cv2.dilate(mask, k_halo)
+
     return mask
 
 
-def _inpaint_fast_textured(img, mask, radius=3, flag=cv2.INPAINT_NS):
+def _inpaint_fast_textured(img, mask, radius=3, flag=cv2.INPAINT_NS, enhanced=False):
     """
     Memory-light local-crop inpainting with surrounding micro-texture matching.
     Runs in ~15-40ms with minimal RAM and preserves 100% of unmasked pixels.
@@ -342,22 +356,28 @@ def _inpaint_fast_textured(img, mask, radius=3, flag=cv2.INPAINT_NS):
             continue
 
         bx1, by1, bx2, by2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-        pad = max(32, min(96, max(bx2 - bx1, by2 - by1)))
+        pad_max = 128 if enhanced else 96
+        pad_min = 48 if enhanced else 32
+        pad = max(pad_min, min(pad_max, max(bx2 - bx1, by2 - by1)))
         x1, y1 = max(0, bx1 - pad), max(0, by1 - pad)
         x2, y2 = min(w, bx2 + pad), min(h, by2 + pad)
 
         patch = output[y1:y2, x1:x2]
         pmask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
-        inpainted = cv2.inpaint(patch, pmask, radius, flag)
+        inpainted = cv2.inpaint(patch, pmask, max(radius, 5) if enhanced else radius, flag)
+        if enhanced:
+            # Second refinement pass blending Telea smoothing over the inner core
+            pass2 = cv2.inpaint(inpainted, pmask, 3, cv2.INPAINT_TELEA)
+            inpainted = cv2.addWeighted(inpainted, 0.5, pass2, 0.5, 0)
 
         # Match subtle local film/fabric grain from adjacent clean ring pixels
-        ring_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+        ring_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23 if enhanced else 19, 23 if enhanced else 19))
         ring = (cv2.dilate(pmask, ring_k) > 0) & (pmask == 0)
         m_bool = pmask > 0
         if np.any(ring):
             pf = patch.astype(np.float32)
             hf = pf - cv2.GaussianBlur(pf, (7, 7), 1.5)
-            grain_std = np.clip(np.std(hf[ring], axis=0), 0.0, 8.0)
+            grain_std = np.clip(np.std(hf[ring], axis=0), 0.0, 9.0)
             noise = rng.normal(0.0, 1.0, size=inpainted.shape).astype(np.float32) * grain_std
             noise = cv2.GaussianBlur(noise, (3, 3), 0.6)
             textured = np.clip(inpainted.astype(np.float32) + noise, 0, 255).astype(np.uint8)
@@ -371,7 +391,7 @@ def _inpaint_fast_textured(img, mask, radius=3, flag=cv2.INPAINT_NS):
     return output
 
 
-def inpaint(img, mask, radius=3, method="lama"):
+def inpaint(img, mask, radius=3, method="lama", enhanced=False):
     """
     Erase masked watermarks/logos using AI Generative Erase (LaMa ONNX).
     Falls back to fast local-crop OpenCV Navier-Stokes + micro-texture synthesis
@@ -384,10 +404,10 @@ def inpaint(img, mask, radius=3, method="lama"):
     if method == "lama":
         lama = get_lama()
         if lama.is_ready():
-            return lama.inpaint(img, mask)
+            return lama.inpaint(img, mask, enhanced=enhanced)
 
     flag = cv2.INPAINT_NS if method == "ns" else cv2.INPAINT_TELEA
-    return _inpaint_fast_textured(img, mask, radius=radius, flag=flag)
+    return _inpaint_fast_textured(img, mask, radius=radius, flag=flag, enhanced=enhanced)
 
 
 def process(path, out, args):
