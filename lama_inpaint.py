@@ -1,3 +1,4 @@
+import base64
 import os
 import cv2
 import numpy as np
@@ -102,85 +103,139 @@ class LamaInpainter:
         if self.session is None:
             return cv2.inpaint(img_bgr, mask, 3, cv2.INPAINT_TELEA)
 
-        img_h, img_w = img_bgr.shape[:2]
-        bin_mask = (mask > 0).astype(np.uint8) * 255
-
-        # Group nearby mask regions (e.g., individual letters of a logo) into unified context clusters
-        # so LaMa sees the whole word/logo context rather than tiny isolated strokes.
-        cluster_dilate = max(25, int(min(img_h, img_w) * 0.03)) | 1
-        k_cluster = cv2.getStructuringElement(cv2.MORPH_RECT, (cluster_dilate, cluster_dilate))
-        clustered = cv2.dilate(bin_mask, k_cluster)
-        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clustered, connectivity=8)
-
         result_img = img_bgr.copy()
-
-        for i in range(1, num_labels):
-            x, y, w, h, area = stats[i]
-            if area < 10:
-                continue
-
-            # Extract the tight bounding box of actual (unclustered) mask pixels inside this cluster
-            cluster_region = (labels == i)
-            ys, xs = np.where((bin_mask > 0) & cluster_region)
-            if len(xs) == 0:
-                continue
-            bx1, by1, bx2, by2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-            bw, bh = bx2 - bx1, by2 - by1
-
-            # Choose a square crop size S:
-            # Prefer exact 512x512 (1:1 native pixels, zero resize blur) whenever mask + margin fits!
-            margin = max(96 if enhanced else 64, int(max(bw, bh) * (0.55 if enhanced else 0.35)))
-            needed = max(bw, bh) + 2 * margin
-            S = 512 if needed <= 512 else min(max(img_h, img_w), needed)
-
-            cx = (bx1 + bx2) // 2
-            cy = (by1 + by2) // 2
-
-            # Compute square crop bounds inside image
-            if img_w >= S and img_h >= S:
-                x1 = max(0, min(img_w - S, cx - S // 2))
-                y1 = max(0, min(img_h - S, cy - S // 2))
-                x2 = x1 + S
-                y2 = y1 + S
-                patch_img = result_img[y1:y2, x1:x2]
-                patch_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
-                inpainted_patch = self.inpaint_patch(patch_img, patch_mask)
-                if enhanced:
-                    # Refinement pass using pass-1 output as context to erase faint ghost edges
-                    inpainted_patch = self.inpaint_patch(inpainted_patch, patch_mask)
-            else:
-                # Image smaller than S: pad with reflection
-                x1 = max(0, cx - S // 2)
-                y1 = max(0, cy - S // 2)
-                x2 = min(img_w, x1 + S)
-                y2 = min(img_h, y1 + S)
-                sub_img = result_img[y1:y2, x1:x2]
-                sub_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
-                pad_b = max(0, S - sub_img.shape[0])
-                pad_r = max(0, S - sub_img.shape[1])
-                padded_img = cv2.copyMakeBorder(sub_img, 0, pad_b, 0, pad_r, cv2.BORDER_REFLECT_101)
-                padded_mask = cv2.copyMakeBorder(sub_mask, 0, pad_b, 0, pad_r, cv2.BORDER_CONSTANT, value=0)
-                inpainted_full = self.inpaint_patch(padded_img, padded_mask)
-                if enhanced:
-                    inpainted_full = self.inpaint_patch(inpainted_full, padded_mask)
-                inpainted_patch = inpainted_full[:sub_img.shape[0], :sub_img.shape[1]]
-                patch_img = sub_img
-                patch_mask = sub_mask
-
-            # Keep every unmasked pixel outside the mask 100.0% untouched.
+        for crop in _iter_cluster_crops(result_img, mask, enhanced=enhanced):
+            inpainted_full = self.inpaint_patch(crop["padded_img"], crop["padded_mask"])
             if enhanced:
-                alpha_raw = (patch_mask > 0).astype(np.float32)
-                alpha = np.where(patch_mask > 0, cv2.GaussianBlur(alpha_raw, (5, 5), 1.0), 0.0)[:, :, np.newaxis]
-            else:
-                alpha = (patch_mask > 0).astype(np.float32)[:, :, np.newaxis]
-
-            blended = (
-                inpainted_patch.astype(np.float32) * alpha
-                + patch_img.astype(np.float32) * (1.0 - alpha)
-            ).astype(np.uint8)
-            result_img[y1:y2, x1:x2] = blended
+                inpainted_full = self.inpaint_patch(inpainted_full, crop["padded_mask"])
+            _apply_crop_result(result_img, crop, inpainted_full, enhanced=enhanced)
 
         return result_img
+
+
+def _iter_cluster_crops(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False):
+    """Yield standardized square cluster crop descriptors shared by server & browser LaMa."""
+    img_h, img_w = img_bgr.shape[:2]
+    bin_mask = (mask > 0).astype(np.uint8) * 255
+    cluster_dilate = max(25, int(min(img_h, img_w) * 0.03)) | 1
+    k_cluster = cv2.getStructuringElement(cv2.MORPH_RECT, (cluster_dilate, cluster_dilate))
+    clustered = cv2.dilate(bin_mask, k_cluster)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clustered, connectivity=8)
+
+    for i in range(1, num_labels):
+        if stats[i, cv2.CC_STAT_AREA] < 10:
+            continue
+        cluster_region = (labels == i)
+        ys, xs = np.where((bin_mask > 0) & cluster_region)
+        if len(xs) == 0:
+            continue
+
+        bx1, by1, bx2, by2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        bw, bh = bx2 - bx1, by2 - by1
+        margin = max(96 if enhanced else 64, int(max(bw, bh) * (0.55 if enhanced else 0.35)))
+        needed = max(bw, bh) + 2 * margin
+        S = 512 if needed <= 512 else min(max(img_h, img_w), needed)
+        cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
+
+        if img_w >= S and img_h >= S:
+            x1 = max(0, min(img_w - S, cx - S // 2))
+            y1 = max(0, min(img_h - S, cy - S // 2))
+            x2, y2 = x1 + S, y1 + S
+            sub_img = img_bgr[y1:y2, x1:x2]
+            sub_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
+            padded_img, padded_mask = sub_img, sub_mask
+        else:
+            x1 = max(0, cx - S // 2)
+            y1 = max(0, cy - S // 2)
+            x2 = min(img_w, x1 + S)
+            y2 = min(img_h, y1 + S)
+            sub_img = img_bgr[y1:y2, x1:x2]
+            sub_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
+            pad_b = max(0, S - sub_img.shape[0])
+            pad_r = max(0, S - sub_img.shape[1])
+            padded_img = cv2.copyMakeBorder(sub_img, 0, pad_b, 0, pad_r, cv2.BORDER_REFLECT_101)
+            padded_mask = cv2.copyMakeBorder(sub_mask, 0, pad_b, 0, pad_r, cv2.BORDER_CONSTANT, value=0)
+
+        yield {
+            "x1": x1, "y1": y1, "x2": x2, "y2": y2, "S": S,
+            "sub_img": sub_img, "sub_mask": sub_mask,
+            "padded_img": padded_img, "padded_mask": padded_mask,
+        }
+
+
+def _apply_crop_result(result_img: np.ndarray, crop: dict, inpainted_full: np.ndarray, enhanced: bool = False):
+    sub_img = crop["sub_img"]
+    sub_mask = crop["sub_mask"]
+    inpainted_patch = inpainted_full[:sub_img.shape[0], :sub_img.shape[1]]
+
+    if enhanced:
+        alpha_raw = (sub_mask > 0).astype(np.float32)
+        alpha = np.where(sub_mask > 0, cv2.GaussianBlur(alpha_raw, (5, 5), 1.0), 0.0)[:, :, np.newaxis]
+    else:
+        alpha = (sub_mask > 0).astype(np.float32)[:, :, np.newaxis]
+
+    blended = (
+        inpainted_patch.astype(np.float32) * alpha
+        + sub_img.astype(np.float32) * (1.0 - alpha)
+    ).astype(np.uint8)
+    result_img[crop["y1"]:crop["y2"], crop["x1"]:crop["x2"]] = blended
+
+
+def _encode_png_b64(arr: np.ndarray) -> str:
+    ok, buf = cv2.imencode(".png", arr)
+    if not ok:
+        raise RuntimeError("Failed to encode PNG patch")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _decode_png_b64(data_str: str) -> np.ndarray:
+    raw = data_str.split(",", 1)[1] if "," in data_str else data_str
+    arr = np.frombuffer(base64.b64decode(raw), dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise RuntimeError("Failed to decode PNG patch")
+    return img
+
+
+def extract_lama_patches_b64(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False) -> list:
+    """Prepare 512x512 PNG crops & masks for client-side WebAssembly LaMa inference."""
+    patches = []
+    for crop in _iter_cluster_crops(img_bgr, mask, enhanced=enhanced):
+        p_img = crop["padded_img"]
+        p_mask = crop["padded_mask"]
+        ph, pw = p_img.shape[:2]
+        if ph != 512 or pw != 512:
+            interp_down = cv2.INTER_AREA if (ph > 512 or pw > 512) else cv2.INTER_LINEAR
+            p_img_512 = cv2.resize(p_img, (512, 512), interpolation=interp_down)
+            p_mask_512 = cv2.resize((p_mask > 0).astype(np.uint8) * 255, (512, 512), interpolation=cv2.INTER_NEAREST)
+        else:
+            p_img_512 = p_img
+            p_mask_512 = (p_mask > 0).astype(np.uint8) * 255
+        patches.append({
+            "patchB64": _encode_png_b64(p_img_512),
+            "maskB64": _encode_png_b64(p_mask_512),
+        })
+    return patches
+
+
+def apply_lama_patches_b64(img_bgr: np.ndarray, mask: np.ndarray, outputs_b64: list, enhanced: bool = False) -> np.ndarray:
+    """Composite client-side 512x512 LaMa output patches onto img_bgr inside mask only."""
+    result_img = img_bgr.copy()
+    crops = list(_iter_cluster_crops(result_img, mask, enhanced=enhanced))
+    if len(crops) != len(outputs_b64):
+        raise ValueError(f"Patch count mismatch: expected {len(crops)}, got {len(outputs_b64)}")
+
+    for crop, out_b64 in zip(crops, outputs_b64):
+        out_512 = _decode_png_b64(out_b64)
+        ph, pw = crop["padded_img"].shape[:2]
+        if ph != 512 or pw != 512:
+            interp_up = cv2.INTER_LANCZOS4 if (ph > 512 or pw > 512) else cv2.INTER_LINEAR
+            inpainted_full = cv2.resize(out_512, (pw, ph), interpolation=interp_up)
+        else:
+            inpainted_full = out_512
+        _apply_crop_result(result_img, crop, inpainted_full, enhanced=enhanced)
+
+    return result_img
 
 
 _lama_instance = None

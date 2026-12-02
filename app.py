@@ -29,6 +29,7 @@ from flask import Flask, jsonify, render_template, request, send_file, send_from
 from werkzeug.utils import secure_filename
 
 # Import the core watermark removal engine
+from lama_inpaint import apply_lama_patches_b64, extract_lama_patches_b64
 from remover import full_watermark_and_logo_mask, inpaint
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -196,7 +197,17 @@ def healthz():
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", use_client_lama=(INPAINT_METHOD != "lama"))
+
+
+@app.route("/api/model")
+def get_model():
+    model_path = BASE_DIR / "models" / "inpainting_lama_2025jan.onnx"
+    if not model_path.exists():
+        return jsonify({"error": "Model file not found"}), 404
+    resp = send_file(str(model_path), mimetype="application/octet-stream", conditional=True)
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
 
 
 @app.route("/api/items", methods=["GET"])
@@ -257,6 +268,93 @@ def upload_files():
     return jsonify({"uploaded": results})
 
 
+def _finalize_cleaned_item(item: dict, clean_path: Path, rel_clean: str, cleaned: np.ndarray) -> dict:
+    cv2.imwrite(str(clean_path), cleaned)
+    _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+    ver = int(time.time() * 1000)
+    item["clean_path"] = clean_path
+    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}?v={ver}"
+    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}?v={ver}"
+    item["status"] = "done"
+    return {
+        "success": True,
+        "id": item["id"],
+        "cleanedUrl": item["cleanedUrl"],
+        "cleanedThumbUrl": item["cleanedThumbUrl"],
+    }
+
+
+@app.route("/api/prepare-patches", methods=["POST"])
+def prepare_patches():
+    sid = _get_session_id()
+    data = request.get_json() or {}
+    item_id = data.get("id")
+    retry = bool(data.get("retry"))
+    item = _resolve_item(item_id, sid)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
+
+    orig_path = item["orig_path"]
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
+
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        if not np.any(mask > 0):
+            payload = _finalize_cleaned_item(item, clean_path, rel_clean, img)
+            payload["done"] = True
+            del img, mask
+            gc.collect()
+            return jsonify(payload)
+
+        patches = extract_lama_patches_b64(img, mask, enhanced=retry)
+        del img, mask
+        gc.collect()
+
+    return jsonify({"success": True, "done": False, "enhanced": retry, "patches": patches})
+
+
+@app.route("/api/apply-patches", methods=["POST"])
+def apply_patches():
+    sid = _get_session_id()
+    data = request.get_json() or {}
+    item_id = data.get("id")
+    retry = bool(data.get("retry"))
+    outputs = data.get("outputs") or []
+    item = _resolve_item(item_id, sid)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
+
+    orig_path = item["orig_path"]
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
+
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        try:
+            cleaned = apply_lama_patches_b64(img, mask, outputs, enhanced=retry)
+        except Exception as exc:
+            del img, mask
+            gc.collect()
+            return jsonify({"error": str(exc)}), 400
+
+        payload = _finalize_cleaned_item(item, clean_path, rel_clean, cleaned)
+        del img, mask, cleaned
+        gc.collect()
+
+    return jsonify(payload)
+
+
 @app.route("/api/process", methods=["POST"])
 def process_image():
     sid = _get_session_id()
@@ -285,23 +383,11 @@ def process_image():
         cleaned = inpaint(img, mask, method=INPAINT_METHOD, enhanced=retry)
 
         # 3. Save cleaned output, clear stale thumbnail, and release large 2K arrays
-        cv2.imwrite(str(clean_path), cleaned)
-        _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+        payload = _finalize_cleaned_item(item, clean_path, rel_clean, cleaned)
         del img, mask, cleaned
         gc.collect()
 
-    ver = int(time.time() * 1000)
-    item["clean_path"] = clean_path
-    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}?v={ver}"
-    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}?v={ver}"
-    item["status"] = "done"
-
-    return jsonify({
-        "success": True,
-        "id": item_id,
-        "cleanedUrl": item["cleanedUrl"],
-        "cleanedThumbUrl": item["cleanedThumbUrl"],
-    })
+    return jsonify(payload)
 
 
 @app.route("/api/image/<folder>/<path:filename>")
