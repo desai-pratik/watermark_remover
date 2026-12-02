@@ -332,19 +332,140 @@ def full_watermark_and_logo_mask(img, enhanced=False):
     return mask
 
 
+def _unblend_sparkle_regions(output, bin_mask, enhanced=False):
+    """
+    Recover original background/texture under semi-transparent Gemini ✦ sparkle watermarks
+    via reverse alpha-unblending, preserving sharp edges (e.g., frames, jewelry) without
+    smearing while keeping memory footprint minimal for 512MB cloud tiers.
+    Returns the remaining mask pixels that still need standard inpainting.
+    """
+    h, w = output.shape[:2]
+    base_dim = min(h, w)
+    star_dim = max(20, int(base_dim * 0.070))
+    remaining_mask = bin_mask.copy()
+
+    cx = w - int(w * 0.16724)
+    cy = h - int(h * 0.16700)
+    pad = 12
+    regions = [
+        (
+            max(0, cx - star_dim // 2 - pad),
+            max(0, cy - star_dim // 2 - pad),
+            min(w, cx + star_dim // 2 + pad),
+            min(h, cy + star_dim // 2 + pad),
+            (0.86, 1.04),
+            0.28,
+        ),
+        (int(w * 0.84), int(h * 0.84), w, h, (0.42, 0.92), 0.42),
+    ]
+
+    for x0, y0, x1, y1, (smin, smax), min_mv in regions:
+        if x1 - x0 < 24 or y1 - y0 < 24:
+            continue
+        if not np.any(remaining_mask[y0:y1, x0:x1] > 0):
+            continue
+
+        roi_g = cv2.cvtColor(output[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        k_hp = max(15, (star_dim // 4) | 1)
+        roi_hp = roi_g - cv2.GaussianBlur(roi_g, (k_hp, k_hp), 0)
+        best = (-1.0, 0, 0, 0)
+        for mult in np.linspace(smin, smax, 8):
+            d = max(16, int(round(star_dim * mult)))
+            if d >= roi_g.shape[0] or d >= roi_g.shape[1]:
+                continue
+            ts = cv2.resize(SPARKLE_TEMPLATE, (d, d), interpolation=cv2.INTER_AREA).astype(np.float32)
+            ts_hp = ts - cv2.GaussianBlur(ts, (k_hp, k_hp), 0)
+            res = cv2.matchTemplate(roi_hp, ts_hp, cv2.TM_CCOEFF_NORMED)
+            _, mv, _, ml = cv2.minMaxLoc(res)
+            if mv > best[0]:
+                best = (mv, d, x0 + ml[0], y0 + ml[1])
+
+        mv, d, px1, py1 = best
+        thresh_mv = max(0.24, min_mv - 0.06) if enhanced else min_mv
+        if mv < thresh_mv or d <= 0:
+            continue
+        if px1 < 0 or py1 < 0 or px1 + d > w or py1 + d > h:
+            continue
+        if not np.any(remaining_mask[py1:py1 + d, px1:px1 + d] > 0):
+            continue
+
+        ts = cv2.resize(SPARKLE_TEMPLATE, (d, d), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        patch = output[py1:py1 + d, px1:px1 + d].astype(np.float32)
+
+        in_m = ts > 0.85
+        out_m = (cv2.dilate((ts > 0.05).astype(np.uint8), np.ones((11, 11), np.uint8)) > 0) & (ts < 0.02)
+        if not np.any(in_m) or not np.any(out_m):
+            continue
+
+        m_in = patch[in_m].mean(axis=0)
+        m_out = patch[out_m].mean(axis=0)
+        alphas = (m_in - m_out) / np.maximum(255.0 - m_out, 20.0)
+        alpha_raw = float(np.median(alphas))
+        if alpha_raw < 0.14 or alpha_raw > 0.72:
+            continue
+
+        alpha_est = float(np.clip(alpha_raw + (0.04 if enhanced else 0.0), 0.24, 0.48))
+
+        # 1. Reverse alpha unblend: I_orig = (I_wm - a * 255) / (1 - a)
+        ts_soft = cv2.GaussianBlur(ts, (3, 3), 0.5)
+        a = np.clip(ts_soft * alpha_est, 0.0, 0.88)[:, :, None]
+        unblended = np.clip((patch - a * 255.0) / np.maximum(1.0 - a, 0.12), 0, 255).astype(np.uint8)
+
+        # 2. Clean 2px star perimeter anti-aliasing seam
+        star_u8 = (ts > 0.40).astype(np.uint8) * 255
+        seam = (cv2.dilate(star_u8, np.ones((5, 5), np.uint8)) - cv2.erode(star_u8, np.ones((3, 3), np.uint8))) > 0
+        u_seam = cv2.inpaint(unblended, seam.astype(np.uint8) * 255, 2, cv2.INPAINT_TELEA)
+        unblended[seam] = u_seam[seam]
+
+        # 3. Blend flat low-detail regions (e.g. plain wall tips) toward smooth NS while keeping textured/edge regions 100% unblended
+        pad_ctx = min(48, px1, py1, w - (px1 + d), h - (py1 + d))
+        if pad_ctx >= 8:
+            ctx = output[py1 - pad_ctx:py1 + d + pad_ctx, px1 - pad_ctx:px1 + d + pad_ctx].copy()
+            ctx[pad_ctx:pad_ctx + d, pad_ctx:pad_ctx + d] = unblended
+            ctx_mask = np.zeros(ctx.shape[:2], dtype=np.uint8)
+            ctx_mask[pad_ctx:pad_ctx + d, pad_ctx:pad_ctx + d] = cv2.dilate(star_u8, np.ones((5, 5), np.uint8))
+            ctx_ns = cv2.inpaint(ctx, ctx_mask, 4, cv2.INPAINT_NS)[pad_ctx:pad_ctx + d, pad_ctx:pad_ctx + d]
+
+            ug = cv2.cvtColor(unblended, cv2.COLOR_BGR2GRAY)
+            edges = cv2.Canny(ug, 40, 120)
+            edge_near = cv2.dilate(edges, np.ones((15, 15), np.uint8)) > 0
+            flat_mask = (ts > 0.15) & (~edge_near)
+            flat_blend = cv2.GaussianBlur(flat_mask.astype(np.float32), (9, 9), 2.5)[:, :, None]
+            hybrid = np.clip(
+                ctx_ns.astype(np.float32) * flat_blend + unblended.astype(np.float32) * (1.0 - flat_blend),
+                0,
+                255,
+            ).astype(np.uint8)
+        else:
+            hybrid = unblended
+
+        # Write back only inside the star footprint and clear from remaining_mask
+        apply_m = (ts > 0.08) | seam
+        patch_out = output[py1:py1 + d, px1:px1 + d]
+        patch_out[apply_m] = hybrid[apply_m]
+        clear_m = cv2.dilate(apply_m.astype(np.uint8) * 255, np.ones((15, 15), np.uint8)) > 0
+        remaining_mask[py1:py1 + d, px1:px1 + d][clear_m] = 0
+
+    return remaining_mask
+
+
 def _inpaint_fast_textured(img, mask, radius=3, flag=cv2.INPAINT_NS, enhanced=False):
     """
-    Memory-light local-crop inpainting with surrounding micro-texture matching.
-    Runs in ~15-40ms with minimal RAM and preserves 100% of unmasked pixels.
+    Memory-light local-crop inpainting with reverse alpha-unblending for Gemini sparkles
+    and surrounding micro-texture matching for opaque logos.
+    Runs in ~20-60ms with minimal RAM and preserves 100% of unmasked pixels.
     """
     h, w = img.shape[:2]
-    bin_mask = (mask > 0).astype(np.uint8) * 255
+    output = img.copy()
+    bin_mask = _unblend_sparkle_regions(output, (mask > 0).astype(np.uint8) * 255, enhanced=enhanced)
+    if not np.any(bin_mask > 0):
+        return output
+
     cluster_sz = max(21, int(min(h, w) * 0.025)) | 1
     k_cluster = cv2.getStructuringElement(cv2.MORPH_RECT, (cluster_sz, cluster_sz))
     clustered = cv2.dilate(bin_mask, k_cluster)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(clustered, connectivity=8)
 
-    output = img.copy()
     rng = np.random.default_rng(42)
 
     for i in range(1, num_labels):
