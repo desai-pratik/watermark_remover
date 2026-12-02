@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Watermark Remover Studio</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#eef2ff', 100: '#e0e7ff', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: #18181b;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: #3f3f46;
+      border-radius: 4px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: #52525b;
+    }
+
+    /* Before-After Slider */
+    .comparison-container {
+      position: relative;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .comparison-image-after {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .comparison-slider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: #6366f1;
+      cursor: ew-resize;
+      z-index: 20;
+    }
+
+    .comparison-handle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 36px;
+      height: 36px;
+      background: #6366f1;
+      border: 3px solid white;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    }
+  </style>
+</head>
+
+<body class="bg-zinc-950 text-zinc-100 min-h-screen flex flex-col font-sans antialiased">
+
+  <!-- Header -->
+  <header class="border-b border-zinc-800/80 bg-zinc-900/50 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+      <div class="flex items-center space-x-3">
+        <div
+          class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center shadow-lg shadow-indigo-500/25">
+          <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+        </div>
+        <div>
+          <h1
+            class="font-bold text-lg leading-tight bg-gradient-to-r from-white via-zinc-200 to-zinc-400 bg-clip-text text-transparent">
+            Gemini Watermark Remover
+          </h1>
+          <p class="text-xs text-zinc-400">Bulk AI Generative Erase (Photos-Style Clean Logo & Watermark Removal)</p>
+        </div>
+      </div>
+      <div class="flex items-center space-x-3">
+        <span
+          class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-800/50">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 animate-pulse"></span>
+          Ready & Online
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col gap-6">
+
+    <!-- Upload Dropzone -->
+    <div id="dropzone"
+      class="relative group border-2 border-dashed border-zinc-800 hover:border-indigo-500 rounded-2xl p-8 text-center transition-all duration-200 bg-zinc-900/30 hover:bg-zinc-900/60 cursor-pointer">
+      <input type="file" id="fileInput" multiple accept="image/*"
+        class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+      <div class="flex flex-col items-center justify-center space-y-3 pointer-events-none">
+        <div
+          class="w-16 h-16 rounded-2xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+          <i data-lucide="upload-cloud" class="w-8 h-8"></i>
+        </div>
+        <div>
+          <p class="text-base font-semibold text-zinc-200">
+            Drag & drop images here, or <span class="text-indigo-400 underline decoration-indigo-500/40">browse
+              files</span>
+          </p>
+          <p id="uploadSubtext" class="text-xs text-zinc-500 mt-1">Supports PNG, JPG, JPEG, WEBP, BMP (Upload multiple
+            images at once)</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toolbar / Status Summary -->
+    <div id="toolbar"
+      class="hidden flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80">
+      <div class="flex items-center space-x-6">
+        <div class="text-sm">
+          <span class="text-zinc-400">Total:</span>
+          <span id="statTotal" class="font-bold text-white ml-1">0</span>
+        </div>
+        <div class="text-sm">
+          <span class="text-zinc-400">Pending:</span>
+          <span id="statPending" class="font-bold text-amber-400 ml-1">0</span>
+        </div>
+        <div class="text-sm">
+          <span class="text-zinc-400">Completed:</span>
+          <span id="statCompleted" class="font-bold text-emerald-400 ml-1">0</span>
+        </div>
+      </div>
+
+      <div class="flex items-center space-x-3">
+        <button id="btnClear"
+          class="px-3.5 py-2 text-xs font-medium rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition flex items-center gap-1.5">
+          <i data-lucide="trash-2" class="w-4 h-4"></i> Clear All
+        </button>
+        <button id="btnDownloadAll" disabled
+          class="px-4 py-2 text-xs font-medium rounded-lg bg-zinc-800 text-zinc-400 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-zinc-700 hover:text-white transition flex items-center gap-1.5">
+          <i data-lucide="download" class="w-4 h-4"></i> Download All (.ZIP)
+        </button>
+        <button id="btnProcessAll"
+          class="px-5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30 transition flex items-center gap-1.5">
+          <i data-lucide="play" class="w-4 h-4"></i> Process All
+        </button>
+      </div>
+    </div>
+
+    <!-- Progress Bar (shown when processing) -->
+    <div id="progressWrapper"
+      class="hidden flex flex-col gap-1.5 p-4 rounded-xl bg-zinc-900/40 border border-zinc-800/80">
+      <div class="flex items-center justify-between text-xs">
+        <span id="progressText" class="font-medium text-indigo-400 flex items-center gap-2">
+          <i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> Processing images...
+        </span>
+        <span id="progressPercent" class="font-mono text-zinc-400">0%</span>
+      </div>
+      <div class="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+        <div id="progressBar"
+          class="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300 w-0"></div>
+      </div>
+    </div>
+
+    <!-- Image Grid -->
+    <div id="imageGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+      <!-- Dynamic image cards will be injected here -->
+    </div>
+
+    <!-- Empty State -->
+    <div id="emptyState" class="py-16 text-center text-zinc-500 flex flex-col items-center justify-center">
+      <div class="w-16 h-16 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-600 mb-3">
+        <i data-lucide="image" class="w-8 h-8"></i>
+      </div>
+      <p class="text-sm font-medium">No images uploaded yet</p>
+      <p class="text-xs text-zinc-600 mt-1">Upload your images above to remove the Gemini watermark</p>
+    </div>
+
+  </main>
+
+  <!-- Modal: Gallery & Before / After Comparison -->
+  <div id="compareModal"
+    class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-3 sm:p-4">
+    <div
+      class="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <!-- Modal Header -->
+      <div class="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-4">
+        <div class="flex items-center space-x-2.5 min-w-0">
+          <i data-lucide="images" class="w-5 h-5 text-indigo-400 shrink-0"></i>
+          <h3 id="modalTitle" class="font-semibold text-sm text-zinc-200 truncate">Before / After Comparison</h3>
+          <span id="modalCounter"
+            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">1 / 1</span>
+          <span id="modalStatusBadge" class="shrink-0"></span>
+        </div>
+        <div class="flex items-center space-x-3 shrink-0">
+          <span class="hidden md:inline text-xs text-zinc-400">Drag slider • Use ← → keys or gallery strip</span>
+          <button id="modalClose"
+            class="w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center transition">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Modal Body (Gallery Stage + Comparison View) -->
+      <div class="flex-1 min-h-0 relative p-4 sm:p-6 flex items-center justify-center bg-zinc-950/60 overflow-hidden">
+        <!-- Prev Button -->
+        <button id="modalPrev" type="button" title="Previous image (Left Arrow)"
+          class="absolute left-3 sm:left-4 z-30 w-10 h-10 rounded-full bg-zinc-900/85 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition disabled:opacity-25 disabled:pointer-events-none">
+          <i data-lucide="chevron-left" class="w-5 h-5"></i>
+        </button>
+
+        <div id="comparisonBox"
+          class="comparison-container rounded-xl overflow-hidden shadow-2xl border border-zinc-800 max-h-[56vh] max-w-full cursor-ew-resize">
+          <!-- Before Image (Original) -->
+          <img id="imgBefore" src="" alt="Original"
+            class="block max-h-[56vh] max-w-full object-contain pointer-events-none select-none">
+
+          <!-- After Image (Cleaned, clipped) -->
+          <div id="clipAfter" class="comparison-image-after">
+            <img id="imgAfter" src="" alt="Cleaned"
+              class="block max-h-[56vh] max-w-full object-contain pointer-events-none select-none">
+          </div>
+
+          <!-- Divider / Slider Bar -->
+          <div id="compSlider" class="comparison-slider">
+            <div class="comparison-handle">
+              <i data-lucide="move-horizontal" class="w-4 h-4"></i>
+            </div>
+          </div>
+        </div>
+
+        <!-- Next Button -->
+        <button id="modalNext" type="button" title="Next image (Right Arrow)"
+          class="absolute right-3 sm:right-4 z-30 w-10 h-10 rounded-full bg-zinc-900/85 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition disabled:opacity-25 disabled:pointer-events-none">
+          <i data-lucide="chevron-right" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Gallery Thumbnail Strip -->
+      <div class="border-t border-zinc-800/80 bg-zinc-900/95 px-4 py-2.5">
+        <div id="modalThumbStrip" class="flex items-center gap-2 overflow-x-auto py-1 scroll-smooth">
+          <!-- Dynamic gallery thumbnails injected here -->
+        </div>
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="px-5 py-3 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
+        <span id="modalLegend" class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Left: Original
+          <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
+        </span>
+        <div class="flex items-center gap-2">
+          <button id="btnModalProcess" type="button"
+            class="hidden px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-indigo-300 font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark
+          </button>
+          <a id="btnDownloadCurrent" href="#" download
+            class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> <span id="btnDownloadCurrentLabel">Download Cleaned Image</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts -->
+  <script>
+    lucide.createIcons();
+
+    let images = []; // Array of { id, filename, originalUrl, cleanedUrl, status, size, width, height }
+    let isProcessing = false;
+
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const uploadSubtext = document.getElementById('uploadSubtext');
+    const DEFAULT_UPLOAD_SUBTEXT = 'Supports PNG, JPG, JPEG, WEBP, BMP (Upload multiple images at once)';
+    const toolbar = document.getElementById('toolbar');
+    const imageGrid = document.getElementById('imageGrid');
+    const emptyState = document.getElementById('emptyState');
+    const progressWrapper = document.getElementById('progressWrapper');
+    const progressBar = document.getElementById('progressBar');
+    const progressPercent = document.getElementById('progressPercent');
+    const progressText = document.getElementById('progressText');
+
+    const statTotal = document.getElementById('statTotal');
+    const statPending = document.getElementById('statPending');
+    const statCompleted = document.getElementById('statCompleted');
+
+    const btnProcessAll = document.getElementById('btnProcessAll');
+    const btnDownloadAll = document.getElementById('btnDownloadAll');
+    const btnClear = document.getElementById('btnClear');
+
+    // Drag and drop events
+    ['dragenter', 'dragover'].forEach(name => {
+      dropzone.addEventListener(name, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('border-indigo-500', 'bg-zinc-900/60');
+      });
+    });
+    ['dragleave', 'drop'].forEach(name => {
+      dropzone.addEventListener(name, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('border-indigo-500', 'bg-zinc-900/60');
+      });
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+      if (e.dataTransfer.files.length) {
+        uploadFiles(e.dataTransfer.files);
+      }
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      if (e.target.files.length) {
+        uploadFiles(e.target.files);
+        fileInput.value = '';
+      }
+    });
+
+    // Upload Files to backend in small batches (prevents size-limit/timeout errors on 50+ photos)
+    async function uploadFiles(fileList) {
+      const files = Array.from(fileList);
+      const total = files.length;
+      const BATCH_SIZE = 5;
+      let uploadedCount = 0;
+
+      // Show loading state in dropzone subtext
+      fileInput.disabled = true;
+      dropzone.classList.add('border-indigo-500/60', 'cursor-wait');
+      uploadSubtext.className = 'text-xs text-indigo-400 font-medium mt-1 flex items-center justify-center gap-1.5';
+
+      try {
+        for(let i = 0; i<total; i += BATCH_SIZE) {
+              const batch = files.slice(i, i + BATCH_SIZE);
+              uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Loading... Uploading ${uploadedCount} / ${total} photos`;
+
+              const formData = new FormData();
+              for (const file of batch) {
+                formData.append('files', file);
+              }
+
+              const res = await fetch('/api/upload', {
+                method: 'POST',
+                body: formData
+              });
+
+              const text = await res.text();
+              let data;
+              try {
+                data = JSON.parse(text);
+              } catch {
+                throw new Error(`Server returned status ${res.status}`);
+              }
+
+              if (!res.ok) {
+                throw new Error(data.error || `Upload failed (${res.status})`);
+              }
+
+              if (data.uploaded) {
+                data.uploaded.forEach(item => {
+                  const imgObj = {
+                    id: item.id,
+                    filename: item.filename,
+                    originalUrl: item.originalUrl,
+                    thumbUrl: item.thumbUrl || item.originalUrl,
+                    cleanedUrl: null,
+                    cleanedThumbUrl: null,
+                    status: 'pending',
+                    size: item.size,
+                    width: item.width,
+                    height: item.height
+                  };
+                  images.push(imgObj);
+                  appendCard(imgObj);
+                });
+                uploadedCount += batch.length;
+                updateStats();
+              }
+      }
+      } catch (err) {
+      alert('Upload failed: ' + err.message);
+    } finally {
+      fileInput.disabled = false;
+      dropzone.classList.remove('border-indigo-500/60', 'cursor-wait');
+      uploadSubtext.className = 'text-xs text-zinc-500 mt-1';
+      uploadSubtext.textContent = DEFAULT_UPLOAD_SUBTEXT;
+    }
+    }
+
+    // Update Stats & Toolbar without wiping DOM cards
+    function updateStats() {
+      const total = images.length;
+      const pending = images.filter(img => img.status === 'pending').length;
+      const completed = images.filter(img => img.status === 'done').length;
+
+      statTotal.textContent = total;
+      statPending.textContent = pending;
+      statCompleted.textContent = completed;
+
+      if (total > 0) {
+        toolbar.classList.remove('hidden');
+        emptyState.classList.add('hidden');
+      } else {
+        toolbar.classList.add('hidden');
+        emptyState.classList.remove('hidden');
+      }
+
+      btnDownloadAll.disabled = completed === 0;
+      btnProcessAll.disabled = pending === 0 || isProcessing;
+    }
+
+    function updateUI() {
+      updateStats();
+      renderGrid();
+    }
+
+    function getStatusBadgeHTML(status) {
+      if (status === 'done') {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Cleaned</span>`;
+      }
+      if (status === 'processing') {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing</span>`;
+      }
+      return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Ready</span>`;
+    }
+
+    function buildCardHTML(img) {
+      const displayUrl = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
+      const statusBadge = getStatusBadgeHTML(img.status);
+
+      return `
+        <div class="relative aspect-square bg-zinc-950 overflow-hidden cursor-pointer" onclick="openPreview('${img.id}')">
+          <img src="${displayUrl}" loading="lazy" alt="${img.filename}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+          <div class="absolute top-2 left-2 z-10">${statusBadge}</div>
+          <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+            <span class="px-3 py-1.5 rounded-lg bg-zinc-900/90 text-xs font-medium text-white flex items-center gap-1.5 shadow-lg">
+              <i data-lucide="eye" class="w-3.5 h-3.5"></i> ${img.status === 'done' ? 'Compare' : 'Preview'}
+            </span>
+          </div>
+        </div>
+        <div class="p-3.5 flex-1 flex flex-col justify-between">
+          <div>
+            <p class="text-xs font-medium text-zinc-200 truncate" title="${img.filename}">${img.filename}</p>
+            <p class="text-[11px] text-zinc-500 mt-0.5">${img.width} × ${img.height} • ${(img.size / 1024).toFixed(0)} KB</p>
+          </div>
+          <div class="mt-3 flex items-center gap-2 pt-2 border-t border-zinc-800/80">
+            ${img.status === 'done' ? `
+              <a href="${img.cleanedUrl}" download="clean_${img.filename}" class="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 text-xs font-medium text-center flex items-center justify-center gap-1 transition">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i> Download
+              </a>
+              <button onclick="openPreview('${img.id}')" class="py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center justify-center gap-1 transition">
+                <i data-lucide="split-square-vertical" class="w-3.5 h-3.5"></i> Compare
+              </button>
+            ` : `
+              <button onclick="processSingle('${img.id}')" class="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-400 text-xs font-medium flex items-center justify-center gap-1 transition">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark
+              </button>
+            `}
+            <button onclick="removeImage('${img.id}')" class="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition" title="Remove">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function appendCard(img) {
+      const card = document.createElement('div');
+      card.id = `card-${img.id}`;
+      card.className = "bg-zinc-900/80 border border-zinc-800 rounded-xl overflow-hidden flex flex-col group hover:border-zinc-700 transition";
+      card.innerHTML = buildCardHTML(img);
+      imageGrid.appendChild(card);
+      lucide.createIcons({ nodes: [card] });
+    }
+
+    function updateSingleCard(img) {
+      const card = document.getElementById(`card-${img.id}`);
+      if (card) {
+        card.innerHTML = buildCardHTML(img);
+        lucide.createIcons({ nodes: [card] });
+      }
+      syncModalIfOpen(img.id);
+    }
+
+    // Render all cards (used only on remove/clear)
+    function renderGrid() {
+      imageGrid.innerHTML = '';
+      images.forEach(img => appendCard(img));
+    }
+
+    // Process a single image
+    async function processSingle(id) {
+      const img = images.find(i => i.id === id);
+      if (!img || img.status === 'processing') return;
+
+      img.status = 'processing';
+      updateSingleCard(img);
+      updateStats();
+
+      try {
+        const res = await fetch('/api/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: img.id })
+        });
+        const data = await res.json();
+        if (data.success) {
+          img.cleanedUrl = data.cleanedUrl;
+          img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
+          img.status = 'done';
+        } else {
+          img.status = 'pending';
+          alert('Failed to process ' + img.filename + ': ' + data.error);
+        }
+      } catch (err) {
+        img.status = 'pending';
+        alert('Error: ' + err.message);
+      }
+      updateSingleCard(img);
+      updateStats();
+    }
+
+    // Process all pending images in parallel (3 concurrent workers)
+    async function processAll() {
+      const pendingList = images.filter(img => img.status === 'pending');
+      if (pendingList.length === 0 || isProcessing) return;
+
+      isProcessing = true;
+      progressWrapper.classList.remove('hidden');
+      btnProcessAll.disabled = true;
+
+      let completedCount = 0;
+      let finishedCount = 0;
+      let nextIndex = 0;
+      const total = pendingList.length;
+      const CONCURRENCY = Math.min(3, total);
+
+      progressBar.style.width = '0%';
+      progressPercent.textContent = '0%';
+      progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images (fast parallel AI)...`;
+
+      async function worker() {
+        while (nextIndex < total) {
+          const img = pendingList[nextIndex++];
+          img.status = 'processing';
+          updateSingleCard(img);
+
+          try {
+            const res = await fetch('/api/process', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: img.id })
+            });
+            const data = await res.json();
+            if (data.success) {
+              img.cleanedUrl = data.cleanedUrl;
+              img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
+              img.status = 'done';
+              completedCount++;
+            } else {
+              img.status = 'pending';
+            }
+          } catch (err) {
+            img.status = 'pending';
+          }
+
+          finishedCount++;
+          updateSingleCard(img);
+          updateStats();
+
+          const percent = Math.round((finishedCount / total) * 100);
+          progressBar.style.width = percent + '%';
+          progressPercent.textContent = percent + '%';
+          progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processed ${finishedCount}/${total} images...`;
+        }
+      }
+
+      await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+      progressBar.style.width = '100%';
+      progressPercent.textContent = '100%';
+      progressText.innerHTML = `<i data-lucide="check-circle" class="w-4 h-4 text-emerald-400"></i> Completed ${completedCount}/${total} images!`;
+      lucide.createIcons({ nodes: [progressText] });
+
+      setTimeout(() => {
+        progressWrapper.classList.add('hidden');
+        isProcessing = false;
+        updateStats();
+      }, 1500);
+    }
+
+    btnProcessAll.addEventListener('click', processAll);
+
+    // Download All ZIP
+    btnDownloadAll.addEventListener('click', () => {
+      window.location.href = '/api/download-all';
+    });
+
+    // Clear All
+    btnClear.addEventListener('click', async () => {
+      if (confirm('Clear all uploaded and cleaned images?')) {
+        await fetch('/api/clear', { method: 'POST' });
+        images = [];
+        updateUI();
+      }
+    });
+
+    // Remove single image
+    function removeImage(id) {
+      const idx = images.findIndex(i => i.id === id);
+      images = images.filter(i => i.id !== id);
+      updateUI();
+      if (!modal.classList.contains('hidden')) {
+        if (images.length === 0) {
+          closePreview();
+        } else if (currentPreviewId === id) {
+          const nextIdx = Math.min(idx, images.length - 1);
+          openPreview(images[nextIdx].id);
+        } else {
+          renderModalGalleryStrip();
+          updateModalMeta();
+        }
+      }
+    }
+
+    // Gallery & Comparison Modal Logic
+    const modal = document.getElementById('compareModal');
+    const modalTitle = document.getElementById('modalTitle');
+    const modalCounter = document.getElementById('modalCounter');
+    const modalStatusBadge = document.getElementById('modalStatusBadge');
+    const modalClose = document.getElementById('modalClose');
+    const modalPrev = document.getElementById('modalPrev');
+    const modalNext = document.getElementById('modalNext');
+    const modalThumbStrip = document.getElementById('modalThumbStrip');
+    const modalLegend = document.getElementById('modalLegend');
+    const btnModalProcess = document.getElementById('btnModalProcess');
+    const imgBefore = document.getElementById('imgBefore');
+    const imgAfter = document.getElementById('imgAfter');
+    const clipAfter = document.getElementById('clipAfter');
+    const compSlider = document.getElementById('compSlider');
+    const comparisonBox = document.getElementById('comparisonBox');
+    const btnDownloadCurrent = document.getElementById('btnDownloadCurrent');
+    const btnDownloadCurrentLabel = document.getElementById('btnDownloadCurrentLabel');
+
+    let currentPreviewId = null;
+    let sliderPercent = 50;
+
+    function getStatusDotClass(status) {
+      if (status === 'done') return 'bg-emerald-400';
+      if (status === 'processing') return 'bg-indigo-400 animate-pulse';
+      return 'bg-amber-400';
+    }
+
+    function renderModalGalleryStrip() {
+      modalThumbStrip.innerHTML = '';
+      images.forEach((img) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.id = img.id;
+        btn.title = img.filename;
+        btn.className = 'relative w-14 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all duration-150 bg-zinc-950 focus:outline-none';
+        btn.addEventListener('click', () => openPreview(img.id));
+
+        const thumbImg = document.createElement('img');
+        thumbImg.src = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
+        thumbImg.alt = img.filename;
+        thumbImg.loading = 'lazy';
+        thumbImg.className = 'w-full h-full object-cover pointer-events-none';
+
+        const dot = document.createElement('span');
+        dot.className = `absolute top-1 right-1 w-2 h-2 rounded-full ring-1 ring-zinc-950 ${getStatusDotClass(img.status)}`;
+
+        btn.appendChild(thumbImg);
+        btn.appendChild(dot);
+        modalThumbStrip.appendChild(btn);
+      });
+      updateModalActiveThumb();
+    }
+
+    function updateModalActiveThumb() {
+      const buttons = modalThumbStrip.querySelectorAll('button[data-id]');
+      buttons.forEach((btn) => {
+        const isActive = btn.dataset.id === currentPreviewId;
+        btn.classList.toggle('border-indigo-500', isActive);
+        btn.classList.toggle('ring-2', isActive);
+        btn.classList.toggle('ring-indigo-500/40', isActive);
+        btn.classList.toggle('opacity-100', isActive);
+        btn.classList.toggle('border-zinc-700/70', !isActive);
+        btn.classList.toggle('opacity-50', !isActive);
+        btn.classList.toggle('hover:opacity-100', !isActive);
+        if (isActive) {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      });
+    }
+
+    function updateModalMeta() {
+      const idx = images.findIndex(i => i.id === currentPreviewId);
+      const img = images[idx];
+      if (!img) return;
+
+      modalTitle.textContent = img.filename;
+      modalCounter.textContent = `${idx + 1} / ${images.length}`;
+      modalStatusBadge.innerHTML = getStatusBadgeHTML(img.status);
+
+      modalPrev.disabled = idx <= 0;
+      modalNext.disabled = idx >= images.length - 1;
+
+      const isDone = img.status === 'done';
+      imgBefore.src = img.originalUrl;
+      imgAfter.src = img.cleanedUrl || img.originalUrl;
+      btnDownloadCurrent.href = img.cleanedUrl || img.originalUrl;
+      btnDownloadCurrent.download = isDone ? `clean_${img.filename}` : img.filename;
+      btnDownloadCurrentLabel.textContent = isDone ? 'Download Cleaned Image' : 'Download Original';
+
+      if (isDone) {
+        modalLegend.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Left: Original
+          <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
+        `;
+        btnModalProcess.classList.add('hidden');
+      } else {
+        modalLegend.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Original preview (not yet cleaned)
+        `;
+        btnModalProcess.classList.remove('hidden');
+        btnModalProcess.disabled = img.status === 'processing';
+        btnModalProcess.innerHTML = img.status === 'processing'
+          ? `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing...`
+          : `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark`;
+        lucide.createIcons({ nodes: [btnModalProcess] });
+      }
+    }
+
+    function syncModalIfOpen(changedId) {
+      if (modal.classList.contains('hidden')) return;
+      renderModalGalleryStrip();
+      if (currentPreviewId === changedId) {
+        updateModalMeta();
+      }
+    }
+
+    function openPreview(id) {
+      const img = images.find(i => i.id === id);
+      if (!img) return;
+
+      const wasClosed = modal.classList.contains('hidden');
+      currentPreviewId = id;
+
+      updateModalMeta();
+      if (wasClosed) {
+        setSliderPosition(50);
+        modal.classList.remove('hidden');
+        renderModalGalleryStrip();
+      } else {
+        updateModalActiveThumb();
+      }
+    }
+
+    function navigateGallery(delta) {
+      if (modal.classList.contains('hidden') || images.length === 0) return;
+      const idx = images.findIndex(i => i.id === currentPreviewId);
+      if (idx === -1) return;
+      const targetIdx = idx + delta;
+      if (targetIdx >= 0 && targetIdx < images.length) {
+        openPreview(images[targetIdx].id);
+      }
+    }
+
+    function closePreview() {
+      modal.classList.add('hidden');
+      currentPreviewId = null;
+    }
+
+    modalPrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateGallery(-1);
+    });
+    modalNext.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateGallery(1);
+    });
+    btnModalProcess.addEventListener('click', () => {
+      if (currentPreviewId) processSingle(currentPreviewId);
+    });
+    modalClose.addEventListener('click', closePreview);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closePreview();
+    });
+
+    // Horizontal wheel scroll on gallery thumbnail strip
+    modalThumbStrip.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        modalThumbStrip.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+
+    // Keyboard navigation when gallery modal is open
+    window.addEventListener('keydown', (e) => {
+      if (modal.classList.contains('hidden')) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        navigateGallery(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateGallery(1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePreview();
+      }
+    });
+
+    function setSliderPosition(percentage) {
+      sliderPercent = Math.max(0, Math.min(100, percentage));
+      compSlider.style.left = sliderPercent + '%';
+      clipAfter.style.clipPath = `polygon(${sliderPercent}% 0, 100% 0, 100% 100%, ${sliderPercent}% 100%)`;
+    }
+
+    function updateSliderFromClientX(clientX) {
+      const rect = comparisonBox.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const x = clientX - rect.left;
+      setSliderPosition((x / rect.width) * 100);
+    }
+
+    let isSliding = false;
+    comparisonBox.addEventListener('mousedown', (e) => {
+      isSliding = true;
+      updateSliderFromClientX(e.clientX);
+    });
+    window.addEventListener('mouseup', () => isSliding = false);
+    window.addEventListener('mousemove', (e) => {
+      if (!isSliding) return;
+      updateSliderFromClientX(e.clientX);
+    });
+
+    // Touch support for mobile/tablets
+    comparisonBox.addEventListener('touchstart', (e) => {
+      isSliding = true;
+      if (e.touches[0]) updateSliderFromClientX(e.touches[0].clientX);
+    }, { passive: true });
+    window.addEventListener('touchend', () => isSliding = false);
+    window.addEventListener('touchmove', (e) => {
+      if (!isSliding || !e.touches[0]) return;
+      updateSliderFromClientX(e.touches[0].clientX);
+    });
+  </script>
+</body>
+
+</html>

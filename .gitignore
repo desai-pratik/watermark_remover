@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+uploads/
+cleaned/
+thumbs/
+generated/
+models/lama.onnx

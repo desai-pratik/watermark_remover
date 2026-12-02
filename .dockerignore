@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+uploads/
+cleaned/
+thumbs/
+generated/
+models/lama.onnx
+.git/
+Run_App.bat
+watermark_remover.py
+config.json
+generator.py
