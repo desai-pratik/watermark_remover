@@ -203,38 +203,47 @@
 
   </main>
 
-  <!-- Modal: Before / After Comparison -->
+  <!-- Modal: Gallery & Before / After Comparison -->
   <div id="compareModal"
-    class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-3 sm:p-4">
     <div
-      class="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      class="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
       <!-- Modal Header -->
-      <div class="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
-        <div class="flex items-center space-x-2">
-          <i data-lucide="split-square-vertical" class="w-5 h-5 text-indigo-400"></i>
-          <h3 id="modalTitle" class="font-semibold text-sm text-zinc-200">Before / After Comparison</h3>
+      <div class="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between gap-4">
+        <div class="flex items-center space-x-2.5 min-w-0">
+          <i data-lucide="images" class="w-5 h-5 text-indigo-400 shrink-0"></i>
+          <h3 id="modalTitle" class="font-semibold text-sm text-zinc-200 truncate">Before / After Comparison</h3>
+          <span id="modalCounter"
+            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">1 / 1</span>
+          <span id="modalStatusBadge" class="shrink-0"></span>
         </div>
-        <div class="flex items-center space-x-3">
-          <span class="text-xs text-zinc-400">Drag the slider horizontally to compare</span>
+        <div class="flex items-center space-x-3 shrink-0">
+          <span class="hidden md:inline text-xs text-zinc-400">Drag slider • Use ← → keys or gallery strip</span>
           <button id="modalClose"
-            class="w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center">
+            class="w-8 h-8 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center transition">
             <i data-lucide="x" class="w-5 h-5"></i>
           </button>
         </div>
       </div>
 
-      <!-- Modal Body (Comparison View) -->
-      <div class="flex-1 overflow-auto p-6 flex items-center justify-center bg-zinc-950/50">
+      <!-- Modal Body (Gallery Stage + Comparison View) -->
+      <div class="flex-1 min-h-0 relative p-4 sm:p-6 flex items-center justify-center bg-zinc-950/60 overflow-hidden">
+        <!-- Prev Button -->
+        <button id="modalPrev" type="button" title="Previous image (Left Arrow)"
+          class="absolute left-3 sm:left-4 z-30 w-10 h-10 rounded-full bg-zinc-900/85 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition disabled:opacity-25 disabled:pointer-events-none">
+          <i data-lucide="chevron-left" class="w-5 h-5"></i>
+        </button>
+
         <div id="comparisonBox"
-          class="comparison-container rounded-xl overflow-hidden shadow-2xl border border-zinc-800 max-h-[70vh] max-w-full">
+          class="comparison-container rounded-xl overflow-hidden shadow-2xl border border-zinc-800 max-h-[56vh] max-w-full cursor-ew-resize">
           <!-- Before Image (Original) -->
           <img id="imgBefore" src="" alt="Original"
-            class="block max-h-[70vh] max-w-full object-contain pointer-events-none">
+            class="block max-h-[56vh] max-w-full object-contain pointer-events-none select-none">
 
           <!-- After Image (Cleaned, clipped) -->
           <div id="clipAfter" class="comparison-image-after">
             <img id="imgAfter" src="" alt="Cleaned"
-              class="block max-h-[70vh] max-w-full object-contain pointer-events-none">
+              class="block max-h-[56vh] max-w-full object-contain pointer-events-none select-none">
           </div>
 
           <!-- Divider / Slider Bar -->
@@ -244,18 +253,41 @@
             </div>
           </div>
         </div>
+
+        <!-- Next Button -->
+        <button id="modalNext" type="button" title="Next image (Right Arrow)"
+          class="absolute right-3 sm:right-4 z-30 w-10 h-10 rounded-full bg-zinc-900/85 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-200 hover:text-white flex items-center justify-center shadow-lg transition disabled:opacity-25 disabled:pointer-events-none">
+          <i data-lucide="chevron-right" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Gallery Thumbnail Strip -->
+      <div class="border-t border-zinc-800/80 bg-zinc-900/95 px-4 py-2.5">
+        <div id="modalThumbStrip" class="flex items-center gap-2 overflow-x-auto py-1 scroll-smooth">
+          <!-- Dynamic gallery thumbnails injected here -->
+        </div>
       </div>
 
       <!-- Modal Footer -->
-      <div class="px-6 py-3 border-t border-zinc-800 flex items-center justify-between text-xs text-zinc-400">
-        <span class="flex items-center gap-2">
+      <div class="px-5 py-3 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
+        <span id="modalLegend" class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-amber-400"></span> Left: Original
           <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
         </span>
-        <a id="btnDownloadCurrent" href="#" download
-          class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium flex items-center gap-1.5">
-          <i data-lucide="download" class="w-3.5 h-3.5"></i> Download Cleaned Image
-        </a>
+        <div class="flex items-center gap-2">
+          <button id="btnModalProcess" type="button"
+            class="hidden px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-indigo-300 font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark
+          </button>
+          <button id="btnModalRetry" type="button" title="Re-erase with wider mask & 2-pass refinement"
+            class="hidden px-3.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-medium flex items-center gap-1.5 transition disabled:opacity-50">
+            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Retry (Better Erase)
+          </button>
+          <a id="btnDownloadCurrent" href="#" download
+            class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium flex items-center gap-1.5 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> <span id="btnDownloadCurrentLabel">Download Cleaned Image</span>
+          </a>
+        </div>
       </div>
     </div>
   </div>
@@ -315,10 +347,55 @@
     });
 
     // Upload Files to backend in small batches (prevents size-limit/timeout errors on 50+ photos)
+    const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    function getSessionId() {
+      if (isLocalHost) return 'local';
+      let sid = localStorage.getItem('wm_session_id');
+      if (!sid) {
+        sid = (window.crypto && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('wm_session_id', sid);
+      }
+      return sid;
+    }
+    const sessionId = getSessionId();
+
+    function normalizeServerItem(item) {
+      return {
+        id: item.id,
+        filename: item.filename,
+        originalUrl: item.originalUrl,
+        thumbUrl: item.thumbUrl || item.originalUrl,
+        cleanedUrl: item.cleanedUrl || null,
+        cleanedThumbUrl: item.cleanedThumbUrl || item.cleanedUrl || null,
+        status: item.status === 'done' ? 'done' : 'pending',
+        size: item.size || 0,
+        width: item.width || 0,
+        height: item.height || 0
+      };
+    }
+
+    async function loadExistingItems() {
+      try {
+        const res = await fetch('/api/items', {
+          headers: { 'X-Session-ID': sessionId }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          images = data.items.map(normalizeServerItem);
+          updateUI();
+        }
+      } catch (err) {
+        console.warn('Could not restore session items:', err);
+      }
+    }
+
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
       const total = files.length;
-      const BATCH_SIZE = 5;
+      const BATCH_SIZE = isLocalHost ? 5 : 2;
       let uploadedCount = 0;
 
       // Show loading state in dropzone subtext
@@ -338,6 +415,7 @@
 
               const res = await fetch('/api/upload', {
                 method: 'POST',
+                headers: { 'X-Session-ID': sessionId },
                 body: formData
               });
 
@@ -355,18 +433,7 @@
 
               if (data.uploaded) {
                 data.uploaded.forEach(item => {
-                  const imgObj = {
-                    id: item.id,
-                    filename: item.filename,
-                    originalUrl: item.originalUrl,
-                    thumbUrl: item.thumbUrl || item.originalUrl,
-                    cleanedUrl: null,
-                    cleanedThumbUrl: null,
-                    status: 'pending',
-                    size: item.size,
-                    width: item.width,
-                    height: item.height
-                  };
+                  const imgObj = normalizeServerItem(item);
                   images.push(imgObj);
                   appendCard(imgObj);
                 });
@@ -411,13 +478,19 @@
       renderGrid();
     }
 
+    function getStatusBadgeHTML(status) {
+      if (status === 'done') {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Cleaned</span>`;
+      }
+      if (status === 'processing') {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing</span>`;
+      }
+      return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Ready</span>`;
+    }
+
     function buildCardHTML(img) {
       const displayUrl = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
-      const statusBadge = img.status === 'done'
-        ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Cleaned</span>`
-        : img.status === 'processing'
-          ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing</span>`
-          : `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Ready</span>`;
+      const statusBadge = getStatusBadgeHTML(img.status);
 
       return `
         <div class="relative aspect-square bg-zinc-950 overflow-hidden cursor-pointer" onclick="openPreview('${img.id}')">
@@ -441,6 +514,9 @@
               </a>
               <button onclick="openPreview('${img.id}')" class="py-1.5 px-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium flex items-center justify-center gap-1 transition">
                 <i data-lucide="split-square-vertical" class="w-3.5 h-3.5"></i> Compare
+              </button>
+              <button onclick="processSingle('${img.id}', true)" class="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition" title="Retry with better erase">
+                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
               </button>
             ` : `
               <button onclick="processSingle('${img.id}')" class="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-400 text-xs font-medium flex items-center justify-center gap-1 transition">
@@ -466,9 +542,11 @@
 
     function updateSingleCard(img) {
       const card = document.getElementById(`card-${img.id}`);
-      if (!card) return;
-      card.innerHTML = buildCardHTML(img);
-      lucide.createIcons({ nodes: [card] });
+      if (card) {
+        card.innerHTML = buildCardHTML(img);
+        lucide.createIcons({ nodes: [card] });
+      }
+      syncModalIfOpen(img.id);
     }
 
     // Render all cards (used only on remove/clear)
@@ -477,39 +555,267 @@
       images.forEach(img => appendCard(img));
     }
 
-    // Process a single image
-    async function processSingle(id) {
+    async function parseJsonSafe(res) {
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { error: `Server returned status ${res.status}` };
+      }
+    }
+
+    const USE_CLIENT_LAMA = ("{{ '1' if use_client_lama else '0' }}" === "1");
+    let ortScriptPromise = null;
+    let lamaSessionPromise = null;
+
+    function setModalProcessingText(text) {
+      if (!modal.classList.contains('hidden')) {
+        if (!btnModalProcess.classList.contains('hidden')) {
+          btnModalProcess.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${text}`;
+        }
+        if (!btnModalRetry.classList.contains('hidden')) {
+          btnModalRetry.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-amber-300 border-t-transparent rounded-full animate-spin"></span> ${text}`;
+        }
+      }
+      if (isProcessing) {
+        progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${text}`;
+      }
+    }
+
+    function ensureOrtLoaded() {
+      if (window.ort) return Promise.resolve(window.ort);
+      if (ortScriptPromise) return ortScriptPromise;
+      ortScriptPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js';
+        s.onload = () => {
+          if (!window.ort) return reject(new Error('onnxruntime-web failed to initialize'));
+          window.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+          window.ort.env.wasm.numThreads = 1;
+          resolve(window.ort);
+        };
+        s.onerror = () => reject(new Error('Could not load onnxruntime-web'));
+        document.head.appendChild(s);
+      });
+      return ortScriptPromise;
+    }
+
+    async function fetchModelBytes(onStatus) {
+      const cacheName = 'lama-model-v1';
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open(cacheName);
+          const cached = await cache.match('/api/model');
+          if (cached) {
+            if (onStatus) onStatus('Loading cached LaMa AI...');
+            return new Uint8Array(await cached.arrayBuffer());
+          }
+          if (onStatus) onStatus('Downloading LaMa AI (first time only)...');
+          const res = await fetch('/api/model');
+          if (!res.ok) throw new Error(`Model download failed (${res.status})`);
+          await cache.put('/api/model', res.clone());
+          return new Uint8Array(await res.arrayBuffer());
+        } catch (err) {
+          console.warn('Cache API fallback:', err);
+        }
+      }
+      if (onStatus) onStatus('Downloading LaMa AI (first time only)...');
+      const res = await fetch('/api/model');
+      if (!res.ok) throw new Error(`Model download failed (${res.status})`);
+      return new Uint8Array(await res.arrayBuffer());
+    }
+
+    function getLamaSession(onStatus) {
+      if (lamaSessionPromise) return lamaSessionPromise;
+      lamaSessionPromise = (async () => {
+        const ort = await ensureOrtLoaded();
+        const bytes = await fetchModelBytes(onStatus);
+        if (onStatus) onStatus('Initializing LaMa AI...');
+        return await ort.InferenceSession.create(bytes, {
+          executionProviders: ['wasm'],
+          graphOptimizationLevel: 'all'
+        });
+      })().catch((err) => {
+        lamaSessionPromise = null;
+        throw err;
+      });
+      return lamaSessionPromise;
+    }
+
+    function loadB64To512Data(b64) {
+      return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 512;
+          canvas.height = 512;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0, 512, 512);
+          resolve(ctx.getImageData(0, 0, 512, 512).data);
+        };
+        image.onerror = () => reject(new Error('Failed to decode patch image'));
+        image.src = 'data:image/png;base64,' + b64;
+      });
+    }
+
+    function normalizeLaMaOutputToU8(rawArr) {
+      const total = 3 * 512 * 512;
+      let maxV = -Infinity;
+      let minV = Infinity;
+      for (let i = 0; i < total; i++) {
+        const v = rawArr[i];
+        if (v > maxV) maxV = v;
+        if (v < minV) minV = v;
+      }
+      const scale = (maxV <= 2.0 && minV >= -0.5) ? 255.0 : 1.0;
+      const out = new Uint8ClampedArray(total);
+      for (let i = 0; i < total; i++) {
+        out[i] = Math.max(0, Math.min(255, Math.round(rawArr[i] * scale)));
+      }
+      return out;
+    }
+
+    async function runLama512(session, patchB64, maskB64, enhanced) {
+      const ort = window.ort;
+      const [rgba, mRgba] = await Promise.all([loadB64To512Data(patchB64), loadB64To512Data(maskB64)]);
+      const nPix = 512 * 512;
+      const imgArr = new Float32Array(3 * nPix);
+      const maskArr = new Float32Array(nPix);
+
+      for (let i = 0; i < nPix; i++) {
+        const p = i * 4;
+        imgArr[i] = rgba[p] / 255.0;
+        imgArr[nPix + i] = rgba[p + 1] / 255.0;
+        imgArr[2 * nPix + i] = rgba[p + 2] / 255.0;
+        maskArr[i] = mRgba[p] > 0 ? 1.0 : 0.0;
+      }
+
+      const inImgName = session.inputNames[0];
+      const inMaskName = session.inputNames[1];
+      const outName = session.outputNames[0];
+
+      let imgT = new ort.Tensor('float32', imgArr, [1, 3, 512, 512]);
+      const maskT = new ort.Tensor('float32', maskArr, [1, 1, 512, 512]);
+      let outMap = null;
+      let u8Chw = null;
+
+      try {
+        outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
+        u8Chw = normalizeLaMaOutputToU8(outMap[outName].data);
+        if (enhanced) {
+          imgT.dispose();
+          if (outMap[outName].dispose) outMap[outName].dispose();
+          const pass2Arr = new Float32Array(3 * nPix);
+          for (let i = 0; i < 3 * nPix; i++) pass2Arr[i] = u8Chw[i] / 255.0;
+          imgT = new ort.Tensor('float32', pass2Arr, [1, 3, 512, 512]);
+          outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
+          u8Chw = normalizeLaMaOutputToU8(outMap[outName].data);
+        }
+      } finally {
+        imgT.dispose();
+        maskT.dispose();
+        if (outMap && outMap[outName] && outMap[outName].dispose) outMap[outName].dispose();
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      const imgData = ctx.createImageData(512, 512);
+      const dst = imgData.data;
+      for (let i = 0; i < nPix; i++) {
+        const p = i * 4;
+        dst[p] = u8Chw[i];
+        dst[p + 1] = u8Chw[nPix + i];
+        dst[p + 2] = u8Chw[2 * nPix + i];
+        dst[p + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return canvas.toDataURL('image/png');
+    }
+
+    async function executeEraseRequest(img, retry, onStatus) {
+      if (USE_CLIENT_LAMA) {
+        try {
+          const prepRes = await fetch('/api/prepare-patches', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Session-ID': sessionId
+            },
+            body: JSON.stringify({ id: img.id, retry })
+          });
+          const prepData = await parseJsonSafe(prepRes);
+          if (!prepRes.ok || !prepData.success) {
+            return { ok: false, status: prepRes.status, data: prepData };
+          }
+          if (prepData.done) {
+            return { ok: true, status: 200, data: prepData };
+          }
+
+          const session = await getLamaSession(onStatus);
+          if (onStatus) onStatus('Running LaMa AI...');
+          const outputs = [];
+          for (const p of prepData.patches) {
+            outputs.push(await runLama512(session, p.patchB64, p.maskB64, !!retry));
+          }
+
+          const applyRes = await fetch('/api/apply-patches', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Session-ID': sessionId
+            },
+            body: JSON.stringify({ id: img.id, retry, outputs })
+          });
+          const applyData = await parseJsonSafe(applyRes);
+          return { ok: applyRes.ok && applyData.success, status: applyRes.status, data: applyData };
+        } catch (clientErr) {
+          console.warn('Client LaMa fallback to server:', clientErr);
+        }
+      }
+
+      const res = await fetch('/api/process', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-ID': sessionId
+        },
+        body: JSON.stringify({ id: img.id, retry })
+      });
+      const data = await parseJsonSafe(res);
+      return { ok: res.ok && data.success, status: res.status, data };
+    }
+
+    // Process a single image (or retry with stronger 2-pass erase when retry=true)
+    async function processSingle(id, retry = false) {
       const img = images.find(i => i.id === id);
       if (!img || img.status === 'processing') return;
 
+      const prevStatus = img.status;
       img.status = 'processing';
       updateSingleCard(img);
       updateStats();
 
       try {
-        const res = await fetch('/api/process', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: img.id })
-        });
-        const data = await res.json();
-        if (data.success) {
-          img.cleanedUrl = data.cleanedUrl;
-          img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
+        const result = await executeEraseRequest(img, retry, setModalProcessingText);
+        if (result.ok) {
+          img.cleanedUrl = result.data.cleanedUrl;
+          img.cleanedThumbUrl = result.data.cleanedThumbUrl || result.data.cleanedUrl;
           img.status = 'done';
         } else {
-          img.status = 'pending';
-          alert('Failed to process ' + img.filename + ': ' + data.error);
+          img.status = prevStatus === 'done' ? 'done' : 'pending';
+          alert('Failed to process ' + img.filename + ': ' + (result.data.error || `HTTP ${result.status}`));
         }
       } catch (err) {
-        img.status = 'pending';
+        img.status = prevStatus === 'done' ? 'done' : 'pending';
         alert('Error: ' + err.message);
       }
       updateSingleCard(img);
       updateStats();
     }
 
-    // Process all pending images in parallel (3 concurrent workers)
+    // Process all pending images (3 parallel locally, sequential on cloud hosts to save RAM)
     async function processAll() {
       const pendingList = images.filter(img => img.status === 'pending');
       if (pendingList.length === 0 || isProcessing) return;
@@ -521,36 +827,40 @@
       let completedCount = 0;
       let finishedCount = 0;
       let nextIndex = 0;
+      let abortBatch = false;
+      let lastError = null;
       const total = pendingList.length;
-      const CONCURRENCY = Math.min(3, total);
+      const CONCURRENCY = (isLocalHost && !USE_CLIENT_LAMA) ? Math.min(3, total) : 1;
 
       progressBar.style.width = '0%';
       progressPercent.textContent = '0%';
-      progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images (fast parallel AI)...`;
+      progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images...`;
 
       async function worker() {
-        while (nextIndex < total) {
+        while (nextIndex < total && !abortBatch) {
           const img = pendingList[nextIndex++];
           img.status = 'processing';
           updateSingleCard(img);
 
           try {
-            const res = await fetch('/api/process', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: img.id })
+            const result = await executeEraseRequest(img, false, (msg) => {
+              progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
             });
-            const data = await res.json();
-            if (data.success) {
-              img.cleanedUrl = data.cleanedUrl;
-              img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
+            if (result.ok) {
+              img.cleanedUrl = result.data.cleanedUrl;
+              img.cleanedThumbUrl = result.data.cleanedThumbUrl || result.data.cleanedUrl;
               img.status = 'done';
               completedCount++;
             } else {
               img.status = 'pending';
+              lastError = result.data.error || `HTTP ${result.status}`;
+              if (result.status === 404) {
+                abortBatch = true;
+              }
             }
           } catch (err) {
             img.status = 'pending';
+            lastError = err.message;
           }
 
           finishedCount++;
@@ -565,6 +875,10 @@
       }
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+      if (abortBatch && lastError) {
+        alert('Batch stopped: ' + lastError + '\nPlease re-upload your images if the server restarted.');
+      }
 
       progressBar.style.width = '100%';
       progressPercent.textContent = '100%';
@@ -582,84 +896,293 @@
 
     // Download All ZIP
     btnDownloadAll.addEventListener('click', () => {
-      window.location.href = '/api/download-all';
+      window.location.href = '/api/download-all?sid=' + encodeURIComponent(sessionId);
     });
 
     // Clear All
     btnClear.addEventListener('click', async () => {
       if (confirm('Clear all uploaded and cleaned images?')) {
-        await fetch('/api/clear', { method: 'POST' });
+        await fetch('/api/clear', {
+          method: 'POST',
+          headers: { 'X-Session-ID': sessionId }
+        });
         images = [];
+        closePreview();
         updateUI();
       }
     });
 
-    // Remove single image
-    function removeImage(id) {
+    // Remove single image (also deletes from uploads/cleaned on server)
+    async function removeImage(id) {
+      const idx = images.findIndex(i => i.id === id);
       images = images.filter(i => i.id !== id);
       updateUI();
+      if (!modal.classList.contains('hidden')) {
+        if (images.length === 0) {
+          closePreview();
+        } else if (currentPreviewId === id) {
+          const nextIdx = Math.min(idx, images.length - 1);
+          openPreview(images[nextIdx].id);
+        } else {
+          renderModalGalleryStrip();
+          updateModalMeta();
+        }
+      }
+      try {
+        await fetch('/api/item/' + encodeURIComponent(id), {
+          method: 'DELETE',
+          headers: { 'X-Session-ID': sessionId }
+        });
+      } catch (err) {
+        console.warn('Failed to delete item on server:', err);
+      }
     }
 
-    // Comparison Modal Logic
+    // Gallery & Comparison Modal Logic
     const modal = document.getElementById('compareModal');
     const modalTitle = document.getElementById('modalTitle');
+    const modalCounter = document.getElementById('modalCounter');
+    const modalStatusBadge = document.getElementById('modalStatusBadge');
     const modalClose = document.getElementById('modalClose');
+    const modalPrev = document.getElementById('modalPrev');
+    const modalNext = document.getElementById('modalNext');
+    const modalThumbStrip = document.getElementById('modalThumbStrip');
+    const modalLegend = document.getElementById('modalLegend');
+    const btnModalProcess = document.getElementById('btnModalProcess');
+    const btnModalRetry = document.getElementById('btnModalRetry');
     const imgBefore = document.getElementById('imgBefore');
     const imgAfter = document.getElementById('imgAfter');
     const clipAfter = document.getElementById('clipAfter');
     const compSlider = document.getElementById('compSlider');
     const comparisonBox = document.getElementById('comparisonBox');
     const btnDownloadCurrent = document.getElementById('btnDownloadCurrent');
+    const btnDownloadCurrentLabel = document.getElementById('btnDownloadCurrentLabel');
+
+    let currentPreviewId = null;
+    let sliderPercent = 50;
+
+    function getStatusDotClass(status) {
+      if (status === 'done') return 'bg-emerald-400';
+      if (status === 'processing') return 'bg-indigo-400 animate-pulse';
+      return 'bg-amber-400';
+    }
+
+    function renderModalGalleryStrip() {
+      modalThumbStrip.innerHTML = '';
+      images.forEach((img) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.id = img.id;
+        btn.title = img.filename;
+        btn.className = 'relative w-14 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all duration-150 bg-zinc-950 focus:outline-none';
+        btn.addEventListener('click', () => openPreview(img.id));
+
+        const thumbImg = document.createElement('img');
+        thumbImg.src = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
+        thumbImg.alt = img.filename;
+        thumbImg.loading = 'lazy';
+        thumbImg.className = 'w-full h-full object-cover pointer-events-none';
+
+        const dot = document.createElement('span');
+        dot.className = `absolute top-1 right-1 w-2 h-2 rounded-full ring-1 ring-zinc-950 ${getStatusDotClass(img.status)}`;
+
+        btn.appendChild(thumbImg);
+        btn.appendChild(dot);
+        modalThumbStrip.appendChild(btn);
+      });
+      updateModalActiveThumb();
+    }
+
+    function updateModalActiveThumb() {
+      const buttons = modalThumbStrip.querySelectorAll('button[data-id]');
+      buttons.forEach((btn) => {
+        const isActive = btn.dataset.id === currentPreviewId;
+        btn.classList.toggle('border-indigo-500', isActive);
+        btn.classList.toggle('ring-2', isActive);
+        btn.classList.toggle('ring-indigo-500/40', isActive);
+        btn.classList.toggle('opacity-100', isActive);
+        btn.classList.toggle('border-zinc-700/70', !isActive);
+        btn.classList.toggle('opacity-50', !isActive);
+        btn.classList.toggle('hover:opacity-100', !isActive);
+        if (isActive) {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      });
+    }
+
+    function updateModalMeta() {
+      const idx = images.findIndex(i => i.id === currentPreviewId);
+      const img = images[idx];
+      if (!img) return;
+
+      modalTitle.textContent = img.filename;
+      modalCounter.textContent = `${idx + 1} / ${images.length}`;
+      modalStatusBadge.innerHTML = getStatusBadgeHTML(img.status);
+
+      modalPrev.disabled = idx <= 0;
+      modalNext.disabled = idx >= images.length - 1;
+
+      const isDone = img.status === 'done';
+      imgBefore.onerror = () => {
+        if (img.thumbUrl && imgBefore.src !== new URL(img.thumbUrl, window.location.origin).href) {
+          imgBefore.src = img.thumbUrl;
+        }
+      };
+      imgAfter.onerror = () => {
+        const fallback = img.cleanedThumbUrl || img.thumbUrl;
+        if (fallback && imgAfter.src !== new URL(fallback, window.location.origin).href) {
+          imgAfter.src = fallback;
+        }
+      };
+      imgBefore.src = img.originalUrl;
+      imgAfter.src = img.cleanedUrl || img.originalUrl;
+      btnDownloadCurrent.href = img.cleanedUrl || img.originalUrl;
+      btnDownloadCurrent.download = isDone ? `clean_${img.filename}` : img.filename;
+      btnDownloadCurrentLabel.textContent = isDone ? 'Download Cleaned Image' : 'Download Original';
+
+      if (isDone) {
+        modalLegend.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Left: Original
+          <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
+        `;
+        btnModalProcess.classList.add('hidden');
+        btnModalRetry.classList.remove('hidden');
+        btnModalRetry.disabled = false;
+        btnModalRetry.innerHTML = `<i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i> Retry (Better Erase)`;
+        lucide.createIcons({ nodes: [btnModalRetry] });
+      } else {
+        modalLegend.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Original preview (not yet cleaned)
+        `;
+        btnModalRetry.classList.add('hidden');
+        btnModalProcess.classList.remove('hidden');
+        btnModalProcess.disabled = img.status === 'processing';
+        btnModalProcess.innerHTML = img.status === 'processing'
+          ? `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing...`
+          : `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark`;
+        lucide.createIcons({ nodes: [btnModalProcess] });
+      }
+    }
+
+    function syncModalIfOpen(changedId) {
+      if (modal.classList.contains('hidden')) return;
+      renderModalGalleryStrip();
+      if (currentPreviewId === changedId) {
+        updateModalMeta();
+      }
+    }
 
     function openPreview(id) {
       const img = images.find(i => i.id === id);
       if (!img) return;
 
-      modalTitle.textContent = `${img.filename} - Before / After Comparison`;
-      imgBefore.src = img.originalUrl;
-      imgAfter.src = img.cleanedUrl || img.originalUrl;
-      btnDownloadCurrent.href = img.cleanedUrl || img.originalUrl;
-      btnDownloadCurrent.download = `clean_${img.filename}`;
+      const wasClosed = modal.classList.contains('hidden');
+      currentPreviewId = id;
 
-      // Reset slider to 50%
-      setSliderPosition(50);
-      modal.classList.remove('hidden');
+      updateModalMeta();
+      if (wasClosed) {
+        setSliderPosition(50);
+        modal.classList.remove('hidden');
+        renderModalGalleryStrip();
+      } else {
+        updateModalActiveThumb();
+      }
     }
 
-    modalClose.addEventListener('click', () => {
+    function navigateGallery(delta) {
+      if (modal.classList.contains('hidden') || images.length === 0) return;
+      const idx = images.findIndex(i => i.id === currentPreviewId);
+      if (idx === -1) return;
+      const targetIdx = idx + delta;
+      if (targetIdx >= 0 && targetIdx < images.length) {
+        openPreview(images[targetIdx].id);
+      }
+    }
+
+    function closePreview() {
       modal.classList.add('hidden');
+      currentPreviewId = null;
+    }
+
+    modalPrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateGallery(-1);
     });
+    modalNext.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateGallery(1);
+    });
+    btnModalProcess.addEventListener('click', () => {
+      if (currentPreviewId) processSingle(currentPreviewId, false);
+    });
+    btnModalRetry.addEventListener('click', () => {
+      if (currentPreviewId) processSingle(currentPreviewId, true);
+    });
+    modalClose.addEventListener('click', closePreview);
     modal.addEventListener('click', (e) => {
-      if (e.target === modal) modal.classList.add('hidden');
+      if (e.target === modal) closePreview();
+    });
+
+    // Horizontal wheel scroll on gallery thumbnail strip
+    modalThumbStrip.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        modalThumbStrip.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+
+    // Keyboard navigation when gallery modal is open
+    window.addEventListener('keydown', (e) => {
+      if (modal.classList.contains('hidden')) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        navigateGallery(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateGallery(1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePreview();
+      }
     });
 
     function setSliderPosition(percentage) {
-      percentage = Math.max(0, Math.min(100, percentage));
-      compSlider.style.left = percentage + '%';
-      clipAfter.style.clipPath = `polygon(${percentage}% 0, 100% 0, 100% 100%, ${percentage}% 100%)`;
+      sliderPercent = Math.max(0, Math.min(100, percentage));
+      compSlider.style.left = sliderPercent + '%';
+      clipAfter.style.clipPath = `polygon(${sliderPercent}% 0, 100% 0, 100% 100%, ${sliderPercent}% 100%)`;
+    }
+
+    function updateSliderFromClientX(clientX) {
+      const rect = comparisonBox.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const x = clientX - rect.left;
+      setSliderPosition((x / rect.width) * 100);
     }
 
     let isSliding = false;
-    compSlider.addEventListener('mousedown', () => isSliding = true);
+    comparisonBox.addEventListener('mousedown', (e) => {
+      isSliding = true;
+      updateSliderFromClientX(e.clientX);
+    });
     window.addEventListener('mouseup', () => isSliding = false);
     window.addEventListener('mousemove', (e) => {
       if (!isSliding) return;
-      const rect = comparisonBox.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const percentage = (x / rect.width) * 100;
-      setSliderPosition(percentage);
+      updateSliderFromClientX(e.clientX);
     });
 
     // Touch support for mobile/tablets
-    compSlider.addEventListener('touchstart', () => isSliding = true);
+    comparisonBox.addEventListener('touchstart', (e) => {
+      isSliding = true;
+      if (e.touches[0]) updateSliderFromClientX(e.touches[0].clientX);
+    }, { passive: true });
     window.addEventListener('touchend', () => isSliding = false);
     window.addEventListener('touchmove', (e) => {
-      if (!isSliding) return;
-      const rect = comparisonBox.getBoundingClientRect();
-      const x = e.touches[0].clientX - rect.left;
-      const percentage = (x / rect.width) * 100;
-      setSliderPosition(percentage);
+      if (!isSliding || !e.touches[0]) return;
+      updateSliderFromClientX(e.touches[0].clientX);
     });
+
+    // Restore uploaded/cleaned images for this session on page load/reload
+    loadExistingItems();
   </script>
 </body>
 

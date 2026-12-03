@@ -4,26 +4,32 @@ Web UI Studio for Bulk Watermark Removal with Seamless Texture Synthesis.
 Run:
     python app.py
 """
+import gc
 import io
 import os
+import re
+import shutil
 import sys
+import threading
+import time
 import uuid
 import zipfile
 import webbrowser
 from pathlib import Path
 
-# Thread limits to prevent OpenBLAS issues on Windows
+# Thread limits to prevent OpenBLAS issues on Windows and reduce RAM on cloud hosts
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
 import cv2
-cv2.setNumThreads(4)
+cv2.setNumThreads(1)
 import numpy as np
 from PIL import Image
 from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
 # Import the core watermark removal engine
+from lama_inpaint import apply_lama_patches_b64, extract_lama_patches_b64
 from remover import full_watermark_and_logo_mask, inpaint
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -44,18 +50,196 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 def handle_too_large(e):
     return jsonify({"error": "Upload batch too large"}), 413
 
-# In-memory database of uploaded items
-# { id: { "filename": str, "orig_path": Path, "clean_path": Path, "w": int, "h": int, "size": int } }
+# On 512MB cloud tiers (Render/LOW_MEM=1), use low-memory textured inpainting to avoid 502 OOM kills.
+# Set USE_LAMA=1 if hosting on >=1GB RAM.
+LOW_MEM_MODE = bool(os.environ.get("RENDER") or os.environ.get("LOW_MEM") == "1")
+INPAINT_METHOD = "lama" if (os.environ.get("USE_LAMA") == "1" or not LOW_MEM_MODE) else "ns"
+
+# In-memory cache of uploaded items (backed by session-scoped disk storage)
 ITEMS = {}
+PROCESS_LOCK = threading.Lock()
+THUMB_LOCK = threading.Lock()
+
+
+def _get_session_id():
+    raw = request.headers.get("X-Session-ID") or request.args.get("sid") or "local"
+    sid = re.sub(r"[^a-zA-Z0-9_-]", "", str(raw))[:48]
+    return sid or "local"
+
+
+def _clean_path_for(orig_path: Path) -> Path:
+    """Map an uploaded file path to its corresponding cleaned file path."""
+    if orig_path.parent == UPLOAD_DIR:
+        return CLEANED_DIR / f"clean_{orig_path.name}"
+    sid = orig_path.parent.name
+    return CLEANED_DIR / sid / f"clean_{orig_path.name}"
+
+
+def _thumb_name(folder: str, rel_path: str) -> str:
+    safe_rel = rel_path.replace("\\", "/").replace("/", "_")
+    return f"{folder}_{safe_rel}.jpg"
+
+
+def _build_item_dict(orig_path: Path) -> dict | None:
+    name = orig_path.name
+    # Expect <36-char-uuid>_<filename>
+    if len(name) > 37 and name[36] == "_":
+        try:
+            item_id = str(uuid.UUID(name[:36]))
+            filename = name[37:] or name
+        except ValueError:
+            return None
+    else:
+        return None
+
+    clean_path = _clean_path_for(orig_path)
+    has_clean = clean_path.exists()
+
+    try:
+        with Image.open(orig_path) as im:
+            w, h = im.size
+    except Exception:
+        return None
+
+    rel_orig = orig_path.relative_to(UPLOAD_DIR).as_posix()
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix() if has_clean else None
+
+    return {
+        "id": item_id,
+        "filename": filename,
+        "orig_path": orig_path,
+        "clean_path": clean_path if has_clean else None,
+        "originalUrl": f"/api/image/uploads/{rel_orig}",
+        "thumbUrl": f"/api/thumb/uploads/{rel_orig}",
+        "cleanedUrl": f"/api/image/cleaned/{rel_clean}" if rel_clean else None,
+        "cleanedThumbUrl": f"/api/thumb/cleaned/{rel_clean}" if rel_clean else None,
+        "status": "done" if has_clean else "pending",
+        "width": w,
+        "height": h,
+        "size": orig_path.stat().st_size,
+    }
+
+
+def _to_client_item(item: dict) -> dict:
+    return {
+        "id": item["id"],
+        "filename": item["filename"],
+        "originalUrl": item["originalUrl"],
+        "thumbUrl": item["thumbUrl"],
+        "cleanedUrl": item["cleanedUrl"],
+        "cleanedThumbUrl": item["cleanedThumbUrl"],
+        "status": item["status"],
+        "width": item["width"],
+        "height": item["height"],
+        "size": item["size"],
+    }
+
+
+def _find_orig_file(safe_id: str, sid: str) -> Path | None:
+    search_dirs = [UPLOAD_DIR / sid]
+    if sid == "local":
+        search_dirs.append(UPLOAD_DIR)
+    for d in search_dirs:
+        if d.exists():
+            matches = list(d.glob(f"{safe_id}_*"))
+            if matches:
+                return matches[0]
+    return None
+
+
+def _resolve_item(item_id, sid: str):
+    if not item_id or not isinstance(item_id, str):
+        return None
+    try:
+        safe_id = str(uuid.UUID(item_id))
+    except ValueError:
+        return None
+
+    cache_key = f"{sid}:{safe_id}"
+    cached = ITEMS.get(cache_key)
+    if cached and cached["orig_path"].exists():
+        return cached
+
+    orig_path = _find_orig_file(safe_id, sid)
+    if not orig_path:
+        return None
+
+    item = _build_item_dict(orig_path)
+    if item:
+        ITEMS[cache_key] = item
+    return item
+
+
+def _prune_stale_files(max_age_sec: int = 6 * 3600):
+    """Remove old temporary files on cloud deployments so ephemeral disk stays bounded."""
+    cutoff = time.time() - max_age_sec
+    for root_dir in (UPLOAD_DIR, CLEANED_DIR, THUMBS_DIR):
+        for p in root_dir.rglob("*"):
+            if p.is_file():
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for d in root_dir.iterdir():
+            if d.is_dir():
+                try:
+                    if not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"status": "ok"})
 
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", use_client_lama=(INPAINT_METHOD != "lama"))
+
+
+@app.route("/api/model")
+def get_model():
+    model_path = BASE_DIR / "models" / "inpainting_lama_2025jan.onnx"
+    if not model_path.exists():
+        return jsonify({"error": "Model file not found"}), 404
+    resp = send_file(str(model_path), mimetype="application/octet-stream", conditional=True)
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
+
+
+@app.route("/api/items", methods=["GET"])
+def list_items():
+    sid = _get_session_id()
+    files = []
+    sess_upload_dir = UPLOAD_DIR / sid
+    if sess_upload_dir.exists():
+        files.extend(p for p in sess_upload_dir.iterdir() if p.is_file())
+    if sid == "local":
+        files.extend(p for p in UPLOAD_DIR.iterdir() if p.is_file())
+
+    files.sort(key=lambda p: p.stat().st_mtime)
+    client_items = []
+    for orig_path in files:
+        item = _build_item_dict(orig_path)
+        if item:
+            ITEMS[f"{sid}:{item['id']}"] = item
+            client_items.append(_to_client_item(item))
+
+    return jsonify({"items": client_items})
 
 
 @app.route("/api/upload", methods=["POST"])
 def upload_files():
+    if LOW_MEM_MODE:
+        _prune_stale_files()
+
+    sid = _get_session_id()
+    sess_upload_dir = UPLOAD_DIR / sid
+    sess_upload_dir.mkdir(parents=True, exist_ok=True)
+
     uploaded_files = request.files.getlist("files")
     if not uploaded_files:
         return jsonify({"error": "No files provided"}), 400
@@ -70,118 +254,227 @@ def upload_files():
 
         item_id = str(uuid.uuid4())
         save_name = f"{item_id}_{filename}"
-        orig_path = UPLOAD_DIR / save_name
+        orig_path = sess_upload_dir / save_name
         file.save(str(orig_path))
 
-        # Read image header dimensions instantaneously without decoding full 2K pixels
-        try:
-            with Image.open(orig_path) as im:
-                w, h = im.size
-        except Exception:
+        item = _build_item_dict(orig_path)
+        if not item:
             orig_path.unlink(missing_ok=True)
             continue
 
-        size = orig_path.stat().st_size
-
-        ITEMS[item_id] = {
-            "id": item_id,
-            "filename": filename,
-            "orig_path": orig_path,
-            "clean_path": None,
-            "w": w,
-            "h": h,
-            "size": size,
-        }
-
-        results.append({
-            "id": item_id,
-            "filename": filename,
-            "originalUrl": f"/api/image/uploads/{orig_path.name}",
-            "thumbUrl": f"/api/thumb/uploads/{orig_path.name}",
-            "width": w,
-            "height": h,
-            "size": size,
-        })
+        ITEMS[f"{sid}:{item_id}"] = item
+        results.append(_to_client_item(item))
 
     return jsonify({"uploaded": results})
 
 
-@app.route("/api/process", methods=["POST"])
-def process_image():
+def _finalize_cleaned_item(item: dict, clean_path: Path, rel_clean: str, cleaned: np.ndarray) -> dict:
+    cv2.imwrite(str(clean_path), cleaned)
+    _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+    ver = int(time.time() * 1000)
+    item["clean_path"] = clean_path
+    item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}?v={ver}"
+    item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}?v={ver}"
+    item["status"] = "done"
+    return {
+        "success": True,
+        "id": item["id"],
+        "cleanedUrl": item["cleanedUrl"],
+        "cleanedThumbUrl": item["cleanedThumbUrl"],
+    }
+
+
+@app.route("/api/prepare-patches", methods=["POST"])
+def prepare_patches():
+    sid = _get_session_id()
     data = request.get_json() or {}
     item_id = data.get("id")
-    if not item_id or item_id not in ITEMS:
-        return jsonify({"error": "Invalid image ID"}), 404
+    retry = bool(data.get("retry"))
+    item = _resolve_item(item_id, sid)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
 
-    item = ITEMS[item_id]
     orig_path = item["orig_path"]
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
 
-    img = cv2.imread(str(orig_path))
-    if img is None:
-        return jsonify({"error": "Could not read image file"}), 500
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
 
-    # 1. Generate precision mask for both watermark star and brand logos
-    mask = full_watermark_and_logo_mask(img)
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        if not np.any(mask > 0):
+            payload = _finalize_cleaned_item(item, clean_path, rel_clean, img)
+            payload["done"] = True
+            del img, mask
+            gc.collect()
+            return jsonify(payload)
 
-    # 2. Run AI Generative Erase (LaMa ONNX, zero background alteration)
-    cleaned = inpaint(img, mask, method="lama")
+        patches = extract_lama_patches_b64(img, mask, enhanced=retry)
+        del img, mask
+        gc.collect()
 
-    # 3. Save cleaned output
-    clean_name = f"clean_{orig_path.name}"
-    clean_path = CLEANED_DIR / clean_name
-    cv2.imwrite(str(clean_path), cleaned)
-
-    item["clean_path"] = clean_path
-
-    return jsonify({
-        "success": True,
-        "id": item_id,
-        "cleanedUrl": f"/api/image/cleaned/{clean_path.name}",
-        "cleanedThumbUrl": f"/api/thumb/cleaned/{clean_path.name}",
-    })
+    return jsonify({"success": True, "done": False, "enhanced": retry, "patches": patches})
 
 
-@app.route("/api/image/<folder>/<filename>")
+@app.route("/api/apply-patches", methods=["POST"])
+def apply_patches():
+    sid = _get_session_id()
+    data = request.get_json() or {}
+    item_id = data.get("id")
+    retry = bool(data.get("retry"))
+    outputs = data.get("outputs") or []
+    item = _resolve_item(item_id, sid)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
+
+    orig_path = item["orig_path"]
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
+
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        try:
+            cleaned = apply_lama_patches_b64(img, mask, outputs, enhanced=retry)
+        except Exception as exc:
+            del img, mask
+            gc.collect()
+            return jsonify({"error": str(exc)}), 400
+
+        payload = _finalize_cleaned_item(item, clean_path, rel_clean, cleaned)
+        del img, mask, cleaned
+        gc.collect()
+
+    return jsonify(payload)
+
+
+@app.route("/api/process", methods=["POST"])
+def process_image():
+    sid = _get_session_id()
+    data = request.get_json() or {}
+    item_id = data.get("id")
+    retry = bool(data.get("retry"))
+    item = _resolve_item(item_id, sid)
+    if not item:
+        return jsonify({"error": "Invalid image ID (session expired or file not found)"}), 404
+
+    orig_path = item["orig_path"]
+    clean_path = _clean_path_for(orig_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+
+    # Serialize AI inference so peak RAM stays minimal on 512MB cloud tiers
+    with PROCESS_LOCK:
+        img = cv2.imread(str(orig_path))
+        if img is None:
+            return jsonify({"error": "Could not read image file"}), 500
+
+        # 1. Generate mask (retry mode widens coverage & lowers detection thresholds)
+        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+
+        # 2. Run Erase engine (2-pass refinement when retry=True)
+        cleaned = inpaint(img, mask, method=INPAINT_METHOD, enhanced=retry)
+
+        # 3. Save cleaned output, clear stale thumbnail, and release large 2K arrays
+        payload = _finalize_cleaned_item(item, clean_path, rel_clean, cleaned)
+        del img, mask, cleaned
+        gc.collect()
+
+    return jsonify(payload)
+
+
+@app.route("/api/image/<folder>/<path:filename>")
 def get_image(folder, filename):
     safe_folder = UPLOAD_DIR if folder == "uploads" else CLEANED_DIR
     return send_from_directory(str(safe_folder), filename)
 
 
-@app.route("/api/thumb/<folder>/<filename>")
+@app.route("/api/thumb/<folder>/<path:filename>")
 def get_thumb(folder, filename):
-    safe_folder = UPLOAD_DIR if folder == "uploads" else CLEANED_DIR
-    src_path = safe_folder / filename
-    if not src_path.exists():
+    safe_folder = (UPLOAD_DIR if folder == "uploads" else CLEANED_DIR).resolve()
+    src_path = (safe_folder / filename).resolve()
+    if not src_path.is_relative_to(safe_folder) or not src_path.is_file():
         return jsonify({"error": "Not found"}), 404
 
-    thumb_name = f"{folder}_{filename}.jpg"
+    thumb_name = _thumb_name(folder, filename)
     thumb_path = THUMBS_DIR / thumb_name
     if not thumb_path.exists():
-        try:
-            with Image.open(src_path) as im:
-                im = im.convert("RGB")
-                im.thumbnail((420, 420), Image.Resampling.BILINEAR)
-                im.save(thumb_path, format="JPEG", quality=82)
-        except Exception:
-            return send_from_directory(str(safe_folder), filename)
+        with THUMB_LOCK:
+            if not thumb_path.exists():
+                try:
+                    with Image.open(src_path) as im:
+                        im.draft("RGB", (420, 420))
+                        im = im.convert("RGB")
+                        im.thumbnail((420, 420), Image.Resampling.BILINEAR)
+                        im.save(thumb_path, format="JPEG", quality=82)
+                    gc.collect()
+                except Exception:
+                    return send_from_directory(str(safe_folder), filename)
 
     return send_from_directory(str(THUMBS_DIR), thumb_name)
 
 
+def _safe_unlink(path: Path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@app.route("/api/item/<item_id>", methods=["DELETE"])
+def delete_item(item_id):
+    sid = _get_session_id()
+    try:
+        safe_id = str(uuid.UUID(item_id))
+    except ValueError:
+        return jsonify({"error": "Invalid image ID"}), 400
+
+    ITEMS.pop(f"{sid}:{safe_id}", None)
+    orig_path = _find_orig_file(safe_id, sid)
+    if orig_path:
+        rel_orig = orig_path.relative_to(UPLOAD_DIR).as_posix()
+        _safe_unlink(THUMBS_DIR / _thumb_name("uploads", rel_orig))
+        clean_path = _clean_path_for(orig_path)
+        if clean_path.exists():
+            rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
+            _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+            _safe_unlink(clean_path)
+        _safe_unlink(orig_path)
+
+    return jsonify({"success": True})
+
+
 @app.route("/api/download-all")
 def download_all():
-    # Collect all cleaned images
-    cleaned_items = [item for item in ITEMS.values() if item["clean_path"] and item["clean_path"].exists()]
-    if not cleaned_items:
+    sid = _get_session_id()
+    cleaned_files = []
+    sess_clean_dir = CLEANED_DIR / sid
+    if sess_clean_dir.exists():
+        cleaned_files.extend(p for p in sess_clean_dir.iterdir() if p.is_file() and p.name.startswith("clean_"))
+    if sid == "local":
+        cleaned_files.extend(p for p in CLEANED_DIR.iterdir() if p.is_file() and p.name.startswith("clean_"))
+
+    cleaned_files.sort(key=lambda p: p.stat().st_mtime)
+    if not cleaned_files:
         return jsonify({"error": "No cleaned images to download"}), 400
 
     memory_file = io.BytesIO()
     seen_names = {}
     # Use ZIP_STORED because PNG/JPG are already compressed (~10x faster ZIP generation)
     with zipfile.ZipFile(memory_file, "w", zipfile.ZIP_STORED) as zf:
-        for item in cleaned_items:
-            clean_file = item["clean_path"]
-            base_arc = f"clean_{item['filename']}"
+        for clean_file in cleaned_files:
+            # Strip clean_<uuid>_ prefix when present
+            raw_name = clean_file.name[len("clean_"):]
+            parts = raw_name.split("_", 1)
+            orig_name = parts[1] if len(parts) == 2 and len(parts[0]) == 36 else raw_name
+            base_arc = f"clean_{orig_name}"
             if base_arc in seen_names:
                 seen_names[base_arc] += 1
                 stem = Path(base_arc).stem
@@ -203,33 +496,53 @@ def download_all():
 
 @app.route("/api/clear", methods=["POST"])
 def clear_all():
-    for item in ITEMS.values():
-        if item["orig_path"] and item["orig_path"].exists():
-            item["orig_path"].unlink(missing_ok=True)
-        if item["clean_path"] and item["clean_path"].exists():
-            item["clean_path"].unlink(missing_ok=True)
-    for f in THUMBS_DIR.glob("*.jpg"):
-        f.unlink(missing_ok=True)
-    ITEMS.clear()
+    sid = _get_session_id()
+
+    for root_dir in (UPLOAD_DIR, CLEANED_DIR):
+        sess_dir = root_dir / sid
+        if sess_dir.exists():
+            shutil.rmtree(sess_dir, ignore_errors=True)
+        if sid == "local":
+            for f in root_dir.iterdir():
+                if f.is_file():
+                    _safe_unlink(f)
+
+    # Remove thumbnails for this session (and all thumbs if local)
+    if sid == "local":
+        for f in THUMBS_DIR.glob("*.jpg"):
+            _safe_unlink(f)
+    else:
+        for prefix in (f"uploads_{sid}_", f"cleaned_{sid}_"):
+            for f in THUMBS_DIR.glob(f"{prefix}*.jpg"):
+                _safe_unlink(f)
+
+    for k in [k for k in ITEMS if k.startswith(f"{sid}:")]:
+        ITEMS.pop(k, None)
+    gc.collect()
     return jsonify({"success": True})
 
 
 def main():
-    port = 5000
-    url = f"http://127.0.0.1:{port}"
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "5000"))
+    headless = os.environ.get("HEADLESS") == "1" or bool(os.environ.get("SPACE_ID"))
+    url = f"http://{host}:{port}"
     print(f"\n" + "=" * 60)
     print(f"  Gemini Watermark Remover Studio (AI Generative Erase)")
-    print(f"  Running locally at: {url}")
+    print(f"  Running at: {url}")
     print(f"=" * 60 + "\n")
 
-    # Pre-load LaMa AI model so processing starts immediately
-    from lama_inpaint import get_lama
-    lama = get_lama()
-    print(f"  AI Erase Engine Ready: {lama.is_ready()}")
+    if INPAINT_METHOD == "lama":
+        # Pre-load LaMa AI model so processing starts immediately
+        from lama_inpaint import get_lama
+        lama = get_lama()
+        print(f"  AI Erase Engine Ready: {lama.is_ready()}")
+    else:
+        print("  Low-Memory Textured Inpaint Engine Ready (ns)")
 
-    # Automatically open the browser
-    webbrowser.open(url)
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
+    if not headless and host in ("127.0.0.1", "localhost"):
+        webbrowser.open(url)
+    app.run(host=host, port=port, debug=False, threaded=True)
 
 
 if __name__ == "__main__":
