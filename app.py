@@ -75,9 +75,13 @@ def _clean_path_for(orig_path: Path) -> Path:
     return CLEANED_DIR / sid / f"clean_{orig_path.name}"
 
 
-def _thumb_name(folder: str, rel_path: str) -> str:
+def _thumb_name(folder: str, rel_path: str, prefix: str = "") -> str:
     safe_rel = rel_path.replace("\\", "/").replace("/", "_")
-    return f"{folder}_{safe_rel}.jpg"
+    return f"{prefix}{folder}_{safe_rel}.jpg"
+
+
+def _mask_cache_path(sid: str, item_id: str, retry: bool) -> Path:
+    return THUMBS_DIR / f"mask_{sid}_{item_id}_{int(retry)}.png"
 
 
 def _build_item_dict(orig_path: Path) -> dict | None:
@@ -110,8 +114,10 @@ def _build_item_dict(orig_path: Path) -> dict | None:
         "orig_path": orig_path,
         "clean_path": clean_path if has_clean else None,
         "originalUrl": f"/api/image/uploads/{rel_orig}",
+        "previewUrl": f"/api/preview/uploads/{rel_orig}",
         "thumbUrl": f"/api/thumb/uploads/{rel_orig}",
         "cleanedUrl": f"/api/image/cleaned/{rel_clean}" if rel_clean else None,
+        "cleanedPreviewUrl": f"/api/preview/cleaned/{rel_clean}" if rel_clean else None,
         "cleanedThumbUrl": f"/api/thumb/cleaned/{rel_clean}" if rel_clean else None,
         "status": "done" if has_clean else "pending",
         "width": w,
@@ -125,8 +131,10 @@ def _to_client_item(item: dict) -> dict:
         "id": item["id"],
         "filename": item["filename"],
         "originalUrl": item["originalUrl"],
+        "previewUrl": item["previewUrl"],
         "thumbUrl": item["thumbUrl"],
         "cleanedUrl": item["cleanedUrl"],
+        "cleanedPreviewUrl": item["cleanedPreviewUrl"],
         "cleanedThumbUrl": item["cleanedThumbUrl"],
         "status": item["status"],
         "width": item["width"],
@@ -269,17 +277,23 @@ def upload_files():
 
 
 def _finalize_cleaned_item(item: dict, clean_path: Path, rel_clean: str, cleaned: np.ndarray) -> dict:
-    cv2.imwrite(str(clean_path), cleaned)
+    if clean_path.suffix.lower() == ".png":
+        cv2.imwrite(str(clean_path), cleaned, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    else:
+        cv2.imwrite(str(clean_path), cleaned)
     _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+    _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean, prefix="prev_"))
     ver = int(time.time() * 1000)
     item["clean_path"] = clean_path
     item["cleanedUrl"] = f"/api/image/cleaned/{rel_clean}?v={ver}"
+    item["cleanedPreviewUrl"] = f"/api/preview/cleaned/{rel_clean}?v={ver}"
     item["cleanedThumbUrl"] = f"/api/thumb/cleaned/{rel_clean}?v={ver}"
     item["status"] = "done"
     return {
         "success": True,
         "id": item["id"],
         "cleanedUrl": item["cleanedUrl"],
+        "cleanedPreviewUrl": item["cleanedPreviewUrl"],
         "cleanedThumbUrl": item["cleanedThumbUrl"],
     }
 
@@ -312,6 +326,10 @@ def prepare_patches():
             gc.collect()
             return jsonify(payload)
 
+        # Cache tiny 1-bit PNG mask so apply-patches skips re-running all 4 detectors
+        mask_path = _mask_cache_path(sid, item["id"], retry)
+        cv2.imwrite(str(mask_path), mask, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+
         patches = extract_lama_patches_b64(img, mask, enhanced=retry)
         del img, mask
         gc.collect()
@@ -340,7 +358,12 @@ def apply_patches():
         if img is None:
             return jsonify({"error": "Could not read image file"}), 500
 
-        mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        mask_path = _mask_cache_path(sid, item["id"], retry)
+        mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE) if mask_path.exists() else None
+        if mask is None or mask.shape[:2] != img.shape[:2]:
+            mask = full_watermark_and_logo_mask(img, enhanced=retry)
+        _safe_unlink(mask_path)
+
         try:
             cleaned = apply_lama_patches_b64(img, mask, outputs, enhanced=retry)
         except Exception as exc:
@@ -396,29 +419,38 @@ def get_image(folder, filename):
     return send_from_directory(str(safe_folder), filename)
 
 
-@app.route("/api/thumb/<folder>/<path:filename>")
-def get_thumb(folder, filename):
+def _serve_resized_jpeg(folder: str, filename: str, max_dim: int, quality: int, prefix: str = ""):
     safe_folder = (UPLOAD_DIR if folder == "uploads" else CLEANED_DIR).resolve()
     src_path = (safe_folder / filename).resolve()
     if not src_path.is_relative_to(safe_folder) or not src_path.is_file():
         return jsonify({"error": "Not found"}), 404
 
-    thumb_name = _thumb_name(folder, filename)
-    thumb_path = THUMBS_DIR / thumb_name
-    if not thumb_path.exists():
+    out_name = _thumb_name(folder, filename, prefix=prefix)
+    out_path = THUMBS_DIR / out_name
+    if not out_path.exists():
         with THUMB_LOCK:
-            if not thumb_path.exists():
+            if not out_path.exists():
                 try:
                     with Image.open(src_path) as im:
-                        im.draft("RGB", (420, 420))
+                        im.draft("RGB", (max_dim, max_dim))
                         im = im.convert("RGB")
-                        im.thumbnail((420, 420), Image.Resampling.BILINEAR)
-                        im.save(thumb_path, format="JPEG", quality=82)
+                        im.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
+                        im.save(out_path, format="JPEG", quality=quality)
                     gc.collect()
                 except Exception:
                     return send_from_directory(str(safe_folder), filename)
 
-    return send_from_directory(str(THUMBS_DIR), thumb_name)
+    return send_from_directory(str(THUMBS_DIR), out_name)
+
+
+@app.route("/api/thumb/<folder>/<path:filename>")
+def get_thumb(folder, filename):
+    return _serve_resized_jpeg(folder, filename, max_dim=420, quality=82, prefix="")
+
+
+@app.route("/api/preview/<folder>/<path:filename>")
+def get_preview(folder, filename):
+    return _serve_resized_jpeg(folder, filename, max_dim=1280, quality=90, prefix="prev_")
 
 
 def _safe_unlink(path: Path):
@@ -441,12 +473,16 @@ def delete_item(item_id):
     if orig_path:
         rel_orig = orig_path.relative_to(UPLOAD_DIR).as_posix()
         _safe_unlink(THUMBS_DIR / _thumb_name("uploads", rel_orig))
+        _safe_unlink(THUMBS_DIR / _thumb_name("uploads", rel_orig, prefix="prev_"))
         clean_path = _clean_path_for(orig_path)
         if clean_path.exists():
             rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
             _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
+            _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean, prefix="prev_"))
             _safe_unlink(clean_path)
         _safe_unlink(orig_path)
+    for r_flag in (False, True):
+        _safe_unlink(_mask_cache_path(sid, safe_id, r_flag))
 
     return jsonify({"success": True})
 
@@ -507,14 +543,17 @@ def clear_all():
                 if f.is_file():
                     _safe_unlink(f)
 
-    # Remove thumbnails for this session (and all thumbs if local)
+    # Remove thumbnails, previews, and mask cache for this session (all if local)
     if sid == "local":
-        for f in THUMBS_DIR.glob("*.jpg"):
-            _safe_unlink(f)
+        for ext in ("*.jpg", "*.png"):
+            for f in THUMBS_DIR.glob(ext):
+                _safe_unlink(f)
     else:
-        for prefix in (f"uploads_{sid}_", f"cleaned_{sid}_"):
+        for prefix in (f"uploads_{sid}_", f"cleaned_{sid}_", f"prev_uploads_{sid}_", f"prev_cleaned_{sid}_"):
             for f in THUMBS_DIR.glob(f"{prefix}*.jpg"):
                 _safe_unlink(f)
+        for f in THUMBS_DIR.glob(f"mask_{sid}_*.png"):
+            _safe_unlink(f)
 
     for k in [k for k in ITEMS if k.startswith(f"{sid}:")]:
         ITEMS.pop(k, None)

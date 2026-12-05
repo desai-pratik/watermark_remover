@@ -361,13 +361,16 @@
     }
     const sessionId = getSessionId();
 
-    function normalizeServerItem(item) {
+    function normalizeServerItem(item, localUrl = null) {
       return {
         id: item.id,
         filename: item.filename,
+        localUrl: localUrl,
         originalUrl: item.originalUrl,
+        previewUrl: item.previewUrl || item.originalUrl,
         thumbUrl: item.thumbUrl || item.originalUrl,
         cleanedUrl: item.cleanedUrl || null,
+        cleanedPreviewUrl: item.cleanedPreviewUrl || item.cleanedUrl || null,
         cleanedThumbUrl: item.cleanedThumbUrl || item.cleanedUrl || null,
         status: item.status === 'done' ? 'done' : 'pending',
         size: item.size || 0,
@@ -384,8 +387,11 @@
         if (!res.ok) return;
         const data = await res.json();
         if (Array.isArray(data.items) && data.items.length > 0) {
-          images = data.items.map(normalizeServerItem);
+          images = data.items.map(item => normalizeServerItem(item));
           updateUI();
+          if (USE_CLIENT_LAMA && images.some(i => i.status === 'pending')) {
+            warmUpLamaWorker();
+          }
         }
       } catch (err) {
         console.warn('Could not restore session items:', err);
@@ -395,7 +401,7 @@
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
       const total = files.length;
-      const BATCH_SIZE = isLocalHost ? 5 : 2;
+      const BATCH_SIZE = isLocalHost ? 5 : 3;
       let uploadedCount = 0;
 
       // Show loading state in dropzone subtext
@@ -404,43 +410,47 @@
       uploadSubtext.className = 'text-xs text-indigo-400 font-medium mt-1 flex items-center justify-center gap-1.5';
 
       try {
-        for(let i = 0; i<total; i += BATCH_SIZE) {
-              const batch = files.slice(i, i + BATCH_SIZE);
-              uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Loading... Uploading ${uploadedCount} / ${total} photos`;
+        for (let i = 0; i < total; i += BATCH_SIZE) {
+          const batch = files.slice(i, i + BATCH_SIZE);
+          uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Uploading ${uploadedCount} / ${total} photos...`;
 
-              const formData = new FormData();
-              for (const file of batch) {
-                formData.append('files', file);
-              }
+          const formData = new FormData();
+          const localUrls = batch.map(file => {
+            formData.append('files', file);
+            return URL.createObjectURL(file);
+          });
 
-              const res = await fetch('/api/upload', {
-                method: 'POST',
-                headers: { 'X-Session-ID': sessionId },
-                body: formData
-              });
+          const res = await fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'X-Session-ID': sessionId },
+            body: formData
+          });
 
-              const text = await res.text();
-              let data;
-              try {
-                data = JSON.parse(text);
-              } catch {
-                throw new Error(`Server returned status ${res.status}`);
-              }
+          const text = await res.text();
+          let data;
+          try {
+            data = JSON.parse(text);
+          } catch {
+            localUrls.forEach(u => URL.revokeObjectURL(u));
+            throw new Error(`Server returned status ${res.status}`);
+          }
 
-              if (!res.ok) {
-                throw new Error(data.error || `Upload failed (${res.status})`);
-              }
+          if (!res.ok) {
+            localUrls.forEach(u => URL.revokeObjectURL(u));
+            throw new Error(data.error || `Upload failed (${res.status})`);
+          }
 
-              if (data.uploaded) {
-                data.uploaded.forEach(item => {
-                  const imgObj = normalizeServerItem(item);
-                  images.push(imgObj);
-                  appendCard(imgObj);
-                });
-                uploadedCount += batch.length;
-                updateStats();
-              }
-      }
+          if (data.uploaded) {
+            data.uploaded.forEach((item, idx) => {
+              const imgObj = normalizeServerItem(item, localUrls[idx] || null);
+              images.push(imgObj);
+              appendCard(imgObj);
+            });
+            uploadedCount += batch.length;
+            updateStats();
+            if (USE_CLIENT_LAMA) warmUpLamaWorker();
+          }
+        }
       } catch (err) {
       alert('Upload failed: ' + err.message);
     } finally {
@@ -489,12 +499,12 @@
     }
 
     function buildCardHTML(img) {
-      const displayUrl = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
+      const displayUrl = img.cleanedThumbUrl || img.cleanedUrl || img.localUrl || img.thumbUrl || img.originalUrl;
       const statusBadge = getStatusBadgeHTML(img.status);
 
       return `
         <div class="relative aspect-square bg-zinc-950 overflow-hidden cursor-pointer" onclick="openPreview('${img.id}')">
-          <img src="${displayUrl}" loading="lazy" alt="${img.filename}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+          <img src="${displayUrl}" loading="lazy" decoding="async" alt="${img.filename}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
           <div class="absolute top-2 left-2 z-10">${statusBadge}</div>
           <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
             <span class="px-3 py-1.5 rounded-lg bg-zinc-900/90 text-xs font-medium text-white flex items-center gap-1.5 shadow-lg">
@@ -565,8 +575,10 @@
     }
 
     const USE_CLIENT_LAMA = ("{{ '1' if use_client_lama else '0' }}" === "1");
-    let ortScriptPromise = null;
-    let lamaSessionPromise = null;
+    let lamaWorker = null;
+    let lamaWorkerReadyPromise = null;
+    let workerReqCounter = 0;
+    const workerPendingMap = new Map();
 
     function setModalProcessingText(text) {
       if (!modal.classList.contains('hidden')) {
@@ -582,25 +594,7 @@
       }
     }
 
-    function ensureOrtLoaded() {
-      if (window.ort) return Promise.resolve(window.ort);
-      if (ortScriptPromise) return ortScriptPromise;
-      ortScriptPromise = new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js';
-        s.onload = () => {
-          if (!window.ort) return reject(new Error('onnxruntime-web failed to initialize'));
-          window.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
-          window.ort.env.wasm.numThreads = 1;
-          resolve(window.ort);
-        };
-        s.onerror = () => reject(new Error('Could not load onnxruntime-web'));
-        document.head.appendChild(s);
-      });
-      return ortScriptPromise;
-    }
-
-    async function fetchModelBytes(onStatus) {
+    async function fetchModelBytesWithProgress(onStatus) {
       const cacheName = 'lama-model-v1';
       if ('caches' in window) {
         try {
@@ -610,36 +604,163 @@
             if (onStatus) onStatus('Loading cached LaMa AI...');
             return new Uint8Array(await cached.arrayBuffer());
           }
-          if (onStatus) onStatus('Downloading LaMa AI (first time only)...');
-          const res = await fetch('/api/model');
-          if (!res.ok) throw new Error(`Model download failed (${res.status})`);
-          await cache.put('/api/model', res.clone());
-          return new Uint8Array(await res.arrayBuffer());
         } catch (err) {
-          console.warn('Cache API fallback:', err);
+          console.warn('Cache read skipped:', err);
         }
       }
-      if (onStatus) onStatus('Downloading LaMa AI (first time only)...');
+
+      if (onStatus) onStatus('Downloading LaMa AI (0%)...');
       const res = await fetch('/api/model');
       if (!res.ok) throw new Error(`Model download failed (${res.status})`);
-      return new Uint8Array(await res.arrayBuffer());
+
+      const total = Number(res.headers.get('Content-Length') || 0);
+      let bytes;
+      if (res.body && res.body.getReader && total > 0) {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        let lastPct = -1;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.length;
+          const pct = Math.min(99, Math.round((received / total) * 100));
+          if (pct !== lastPct && pct % 5 === 0) {
+            lastPct = pct;
+            if (onStatus) onStatus(`Downloading LaMa AI (${pct}%)...`);
+          }
+        }
+        bytes = new Uint8Array(received);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+      } else {
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open(cacheName);
+          await cache.put('/api/model', new Response(bytes, {
+            headers: { 'Content-Type': 'application/octet-stream' }
+          }));
+        } catch (err) {
+          console.warn('Cache write skipped:', err);
+        }
+      }
+      return bytes;
     }
 
-    function getLamaSession(onStatus) {
-      if (lamaSessionPromise) return lamaSessionPromise;
-      lamaSessionPromise = (async () => {
-        const ort = await ensureOrtLoaded();
-        const bytes = await fetchModelBytes(onStatus);
+    function createLamaWorkerInstance() {
+      const workerSource = `
+        importScripts('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js');
+        ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+        ort.env.wasm.numThreads = 1;
+        let session = null;
+
+        function normalizeToU8(rawArr) {
+          const total = 3 * 512 * 512;
+          let maxV = -Infinity, minV = Infinity;
+          for (let i = 0; i < total; i++) {
+            const v = rawArr[i];
+            if (v > maxV) maxV = v;
+            if (v < minV) minV = v;
+          }
+          const scale = (maxV <= 2.0 && minV >= -0.5) ? 255.0 : 1.0;
+          const out = new Uint8ClampedArray(total);
+          for (let i = 0; i < total; i++) {
+            out[i] = Math.max(0, Math.min(255, Math.round(rawArr[i] * scale)));
+          }
+          return out;
+        }
+
+        self.onmessage = async (e) => {
+          const msg = e.data;
+          try {
+            if (msg.type === 'init') {
+              session = await ort.InferenceSession.create(new Uint8Array(msg.bytes), {
+                executionProviders: ['wasm'],
+                graphOptimizationLevel: 'all'
+              });
+              self.postMessage({ id: msg.id, ok: true });
+            } else if (msg.type === 'run') {
+              const inImgName = session.inputNames[0];
+              const inMaskName = session.inputNames[1];
+              const outName = session.outputNames[0];
+              let imgT = new ort.Tensor('float32', new Float32Array(msg.imgBuf), [1, 3, 512, 512]);
+              const maskT = new ort.Tensor('float32', new Float32Array(msg.maskBuf), [1, 1, 512, 512]);
+              let outMap = null;
+              let u8Chw = null;
+              try {
+                outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
+                u8Chw = normalizeToU8(outMap[outName].data);
+                if (msg.enhanced) {
+                  imgT.dispose();
+                  if (outMap[outName].dispose) outMap[outName].dispose();
+                  const pass2 = new Float32Array(3 * 512 * 512);
+                  for (let i = 0; i < 3 * 512 * 512; i++) pass2[i] = u8Chw[i] / 255.0;
+                  imgT = new ort.Tensor('float32', pass2, [1, 3, 512, 512]);
+                  outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
+                  u8Chw = normalizeToU8(outMap[outName].data);
+                }
+              } finally {
+                imgT.dispose();
+                maskT.dispose();
+                if (outMap && outMap[outName] && outMap[outName].dispose) outMap[outName].dispose();
+              }
+              self.postMessage({ id: msg.id, ok: true, outBuf: u8Chw.buffer }, [u8Chw.buffer]);
+            }
+          } catch (err) {
+            self.postMessage({ id: msg.id, ok: false, error: err && err.message ? err.message : String(err) });
+          }
+        };
+      `;
+      const blob = new Blob([workerSource], { type: 'application/javascript' });
+      const worker = new Worker(URL.createObjectURL(blob));
+      worker.onmessage = (e) => {
+        const { id, ok, outBuf, error } = e.data;
+        const pending = workerPendingMap.get(id);
+        if (!pending) return;
+        workerPendingMap.delete(id);
+        if (ok) pending.resolve(outBuf);
+        else pending.reject(new Error(error || 'Worker error'));
+      };
+      worker.onerror = (err) => {
+        for (const p of workerPendingMap.values()) p.reject(new Error(err.message || 'Worker crashed'));
+        workerPendingMap.clear();
+      };
+      return worker;
+    }
+
+    function ensureLamaWorkerReady(onStatus) {
+      if (lamaWorkerReadyPromise) return lamaWorkerReadyPromise;
+      lamaWorkerReadyPromise = (async () => {
+        const bytes = await fetchModelBytesWithProgress(onStatus);
         if (onStatus) onStatus('Initializing LaMa AI...');
-        return await ort.InferenceSession.create(bytes, {
-          executionProviders: ['wasm'],
-          graphOptimizationLevel: 'all'
+        if (!lamaWorker) lamaWorker = createLamaWorkerInstance();
+        const id = ++workerReqCounter;
+        await new Promise((resolve, reject) => {
+          workerPendingMap.set(id, { resolve, reject });
+          lamaWorker.postMessage({ id, type: 'init', bytes: bytes.buffer }, [bytes.buffer]);
         });
+        return lamaWorker;
       })().catch((err) => {
-        lamaSessionPromise = null;
+        lamaWorkerReadyPromise = null;
         throw err;
       });
-      return lamaSessionPromise;
+      return lamaWorkerReadyPromise;
+    }
+
+    function warmUpLamaWorker() {
+      if (!USE_CLIENT_LAMA || lamaWorkerReadyPromise) return;
+      const runWarm = () => {
+        ensureLamaWorkerReady(null).catch(() => {});
+      };
+      if ('requestIdleCallback' in window) requestIdleCallback(runWarm, { timeout: 1500 });
+      else setTimeout(runWarm, 400);
     }
 
     function loadB64To512Data(b64) {
@@ -658,25 +779,9 @@
       });
     }
 
-    function normalizeLaMaOutputToU8(rawArr) {
-      const total = 3 * 512 * 512;
-      let maxV = -Infinity;
-      let minV = Infinity;
-      for (let i = 0; i < total; i++) {
-        const v = rawArr[i];
-        if (v > maxV) maxV = v;
-        if (v < minV) minV = v;
-      }
-      const scale = (maxV <= 2.0 && minV >= -0.5) ? 255.0 : 1.0;
-      const out = new Uint8ClampedArray(total);
-      for (let i = 0; i < total; i++) {
-        out[i] = Math.max(0, Math.min(255, Math.round(rawArr[i] * scale)));
-      }
-      return out;
-    }
-
-    async function runLama512(session, patchB64, maskB64, enhanced) {
-      const ort = window.ort;
+    async function runLama512InWorker(patchB64, maskB64, enhanced, onStatus) {
+      const worker = await ensureLamaWorkerReady(onStatus);
+      if (onStatus) onStatus('Running LaMa AI...');
       const [rgba, mRgba] = await Promise.all([loadB64To512Data(patchB64), loadB64To512Data(maskB64)]);
       const nPix = 512 * 512;
       const imgArr = new Float32Array(3 * nPix);
@@ -690,33 +795,16 @@
         maskArr[i] = mRgba[p] > 0 ? 1.0 : 0.0;
       }
 
-      const inImgName = session.inputNames[0];
-      const inMaskName = session.inputNames[1];
-      const outName = session.outputNames[0];
+      const id = ++workerReqCounter;
+      const outBuf = await new Promise((resolve, reject) => {
+        workerPendingMap.set(id, { resolve, reject });
+        worker.postMessage(
+          { id, type: 'run', imgBuf: imgArr.buffer, maskBuf: maskArr.buffer, enhanced },
+          [imgArr.buffer, maskArr.buffer]
+        );
+      });
 
-      let imgT = new ort.Tensor('float32', imgArr, [1, 3, 512, 512]);
-      const maskT = new ort.Tensor('float32', maskArr, [1, 1, 512, 512]);
-      let outMap = null;
-      let u8Chw = null;
-
-      try {
-        outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
-        u8Chw = normalizeLaMaOutputToU8(outMap[outName].data);
-        if (enhanced) {
-          imgT.dispose();
-          if (outMap[outName].dispose) outMap[outName].dispose();
-          const pass2Arr = new Float32Array(3 * nPix);
-          for (let i = 0; i < 3 * nPix; i++) pass2Arr[i] = u8Chw[i] / 255.0;
-          imgT = new ort.Tensor('float32', pass2Arr, [1, 3, 512, 512]);
-          outMap = await session.run({ [inImgName]: imgT, [inMaskName]: maskT });
-          u8Chw = normalizeLaMaOutputToU8(outMap[outName].data);
-        }
-      } finally {
-        imgT.dispose();
-        maskT.dispose();
-        if (outMap && outMap[outName] && outMap[outName].dispose) outMap[outName].dispose();
-      }
-
+      const u8Chw = new Uint8ClampedArray(outBuf);
       const canvas = document.createElement('canvas');
       canvas.width = 512;
       canvas.height = 512;
@@ -734,42 +822,43 @@
       return canvas.toDataURL('image/png');
     }
 
+    async function preparePatchesOnServer(img, retry) {
+      const prepRes = await fetch('/api/prepare-patches', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-ID': sessionId
+        },
+        body: JSON.stringify({ id: img.id, retry })
+      });
+      const prepData = await parseJsonSafe(prepRes);
+      return { ok: prepRes.ok && prepData.success, status: prepRes.status, data: prepData };
+    }
+
+    async function runPreparedThroughClientLama(img, prepData, retry, onStatus) {
+      if (prepData.done) return { ok: true, status: 200, data: prepData };
+      const outputs = [];
+      for (const p of prepData.patches) {
+        outputs.push(await runLama512InWorker(p.patchB64, p.maskB64, !!retry, onStatus));
+      }
+      const applyRes = await fetch('/api/apply-patches', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-ID': sessionId
+        },
+        body: JSON.stringify({ id: img.id, retry, outputs })
+      });
+      const applyData = await parseJsonSafe(applyRes);
+      return { ok: applyRes.ok && applyData.success, status: applyRes.status, data: applyData };
+    }
+
     async function executeEraseRequest(img, retry, onStatus) {
       if (USE_CLIENT_LAMA) {
         try {
-          const prepRes = await fetch('/api/prepare-patches', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Session-ID': sessionId
-            },
-            body: JSON.stringify({ id: img.id, retry })
-          });
-          const prepData = await parseJsonSafe(prepRes);
-          if (!prepRes.ok || !prepData.success) {
-            return { ok: false, status: prepRes.status, data: prepData };
-          }
-          if (prepData.done) {
-            return { ok: true, status: 200, data: prepData };
-          }
-
-          const session = await getLamaSession(onStatus);
-          if (onStatus) onStatus('Running LaMa AI...');
-          const outputs = [];
-          for (const p of prepData.patches) {
-            outputs.push(await runLama512(session, p.patchB64, p.maskB64, !!retry));
-          }
-
-          const applyRes = await fetch('/api/apply-patches', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Session-ID': sessionId
-            },
-            body: JSON.stringify({ id: img.id, retry, outputs })
-          });
-          const applyData = await parseJsonSafe(applyRes);
-          return { ok: applyRes.ok && applyData.success, status: applyRes.status, data: applyData };
+          const prep = await preparePatchesOnServer(img, retry);
+          if (!prep.ok) return prep;
+          return await runPreparedThroughClientLama(img, prep.data, retry, onStatus);
         } catch (clientErr) {
           console.warn('Client LaMa fallback to server:', clientErr);
         }
@@ -787,6 +876,13 @@
       return { ok: res.ok && data.success, status: res.status, data };
     }
 
+    function applyEraseSuccess(img, data) {
+      img.cleanedUrl = data.cleanedUrl;
+      img.cleanedPreviewUrl = data.cleanedPreviewUrl || data.cleanedUrl;
+      img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
+      img.status = 'done';
+    }
+
     // Process a single image (or retry with stronger 2-pass erase when retry=true)
     async function processSingle(id, retry = false) {
       const img = images.find(i => i.id === id);
@@ -800,9 +896,7 @@
       try {
         const result = await executeEraseRequest(img, retry, setModalProcessingText);
         if (result.ok) {
-          img.cleanedUrl = result.data.cleanedUrl;
-          img.cleanedThumbUrl = result.data.cleanedThumbUrl || result.data.cleanedUrl;
-          img.status = 'done';
+          applyEraseSuccess(img, result.data);
         } else {
           img.status = prevStatus === 'done' ? 'done' : 'pending';
           alert('Failed to process ' + img.filename + ': ' + (result.data.error || `HTTP ${result.status}`));
@@ -815,7 +909,7 @@
       updateStats();
     }
 
-    // Process all pending images (3 parallel locally, sequential on cloud hosts to save RAM)
+    // Process all pending images (pipelined on live cloud so server prep overlaps browser WASM)
     async function processAll() {
       const pendingList = images.filter(img => img.status === 'pending');
       if (pendingList.length === 0 || isProcessing) return;
@@ -830,32 +924,57 @@
       let abortBatch = false;
       let lastError = null;
       const total = pendingList.length;
-      const CONCURRENCY = (isLocalHost && !USE_CLIENT_LAMA) ? Math.min(3, total) : 1;
 
       progressBar.style.width = '0%';
       progressPercent.textContent = '0%';
       progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing 0/${total} images...`;
 
-      async function worker() {
-        while (nextIndex < total && !abortBatch) {
-          const img = pendingList[nextIndex++];
+      function updateBatchProgress() {
+        const percent = Math.round((finishedCount / total) * 100);
+        progressBar.style.width = percent + '%';
+        progressPercent.textContent = percent + '%';
+        progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processed ${finishedCount}/${total} images...`;
+      }
+
+      if (USE_CLIENT_LAMA) {
+        // Pipeline: prepare next image's patches while browser Web Worker runs LaMa on current image
+        let prefetchedPrep = null;
+        for (let i = 0; i < total && !abortBatch; i++) {
+          const img = pendingList[i];
           img.status = 'processing';
           updateSingleCard(img);
 
           try {
-            const result = await executeEraseRequest(img, false, (msg) => {
-              progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
-            });
-            if (result.ok) {
-              img.cleanedUrl = result.data.cleanedUrl;
-              img.cleanedThumbUrl = result.data.cleanedThumbUrl || result.data.cleanedUrl;
-              img.status = 'done';
-              completedCount++;
-            } else {
+            const prep = prefetchedPrep || await preparePatchesOnServer(img, false);
+            prefetchedPrep = null;
+            if (!prep.ok) {
               img.status = 'pending';
-              lastError = result.data.error || `HTTP ${result.status}`;
-              if (result.status === 404) {
-                abortBatch = true;
+              lastError = prep.data.error || `HTTP ${prep.status}`;
+              if (prep.status === 404) abortBatch = true;
+            } else {
+              // Start preparing next image while worker processes current image
+              const nextImg = (i + 1 < total && !abortBatch) ? pendingList[i + 1] : null;
+              const nextPrepPromise = nextImg ? preparePatchesOnServer(nextImg, false).catch(() => null) : null;
+
+              let result;
+              try {
+                result = await runPreparedThroughClientLama(img, prep.data, false, (msg) => {
+                  progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
+                });
+              } catch (clientErr) {
+                console.warn('Client LaMa batch fallback:', clientErr);
+                result = await executeEraseRequest(img, false, null);
+              }
+
+              if (nextPrepPromise) prefetchedPrep = await nextPrepPromise;
+
+              if (result.ok) {
+                applyEraseSuccess(img, result.data);
+                completedCount++;
+              } else {
+                img.status = 'pending';
+                lastError = result.data.error || `HTTP ${result.status}`;
+                if (result.status === 404) abortBatch = true;
               }
             }
           } catch (err) {
@@ -866,15 +985,39 @@
           finishedCount++;
           updateSingleCard(img);
           updateStats();
-
-          const percent = Math.round((finishedCount / total) * 100);
-          progressBar.style.width = percent + '%';
-          progressPercent.textContent = percent + '%';
-          progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processed ${finishedCount}/${total} images...`;
+          updateBatchProgress();
         }
-      }
+      } else {
+        const CONCURRENCY = isLocalHost ? Math.min(3, total) : 1;
+        async function worker() {
+          while (nextIndex < total && !abortBatch) {
+            const img = pendingList[nextIndex++];
+            img.status = 'processing';
+            updateSingleCard(img);
 
-      await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+            try {
+              const result = await executeEraseRequest(img, false, null);
+              if (result.ok) {
+                applyEraseSuccess(img, result.data);
+                completedCount++;
+              } else {
+                img.status = 'pending';
+                lastError = result.data.error || `HTTP ${result.status}`;
+                if (result.status === 404) abortBatch = true;
+              }
+            } catch (err) {
+              img.status = 'pending';
+              lastError = err.message;
+            }
+
+            finishedCount++;
+            updateSingleCard(img);
+            updateStats();
+            updateBatchProgress();
+          }
+        }
+        await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+      }
 
       if (abortBatch && lastError) {
         alert('Batch stopped: ' + lastError + '\nPlease re-upload your images if the server restarted.');
@@ -906,6 +1049,7 @@
           method: 'POST',
           headers: { 'X-Session-ID': sessionId }
         });
+        images.forEach(img => { if (img.localUrl) URL.revokeObjectURL(img.localUrl); });
         images = [];
         closePreview();
         updateUI();
@@ -915,6 +1059,9 @@
     // Remove single image (also deletes from uploads/cleaned on server)
     async function removeImage(id) {
       const idx = images.findIndex(i => i.id === id);
+      if (idx !== -1 && images[idx].localUrl) {
+        URL.revokeObjectURL(images[idx].localUrl);
+      }
       images = images.filter(i => i.id !== id);
       updateUI();
       if (!modal.classList.contains('hidden')) {
@@ -978,9 +1125,10 @@
         btn.addEventListener('click', () => openPreview(img.id));
 
         const thumbImg = document.createElement('img');
-        thumbImg.src = img.cleanedThumbUrl || img.cleanedUrl || img.thumbUrl || img.originalUrl;
+        thumbImg.src = img.cleanedThumbUrl || img.cleanedUrl || img.localUrl || img.thumbUrl || img.originalUrl;
         thumbImg.alt = img.filename;
         thumbImg.loading = 'lazy';
+        thumbImg.decoding = 'async';
         thumbImg.className = 'w-full h-full object-cover pointer-events-none';
 
         const dot = document.createElement('span');
@@ -1023,6 +1171,9 @@
       modalNext.disabled = idx >= images.length - 1;
 
       const isDone = img.status === 'done';
+      const origModalSrc = img.localUrl || (isLocalHost ? img.originalUrl : img.previewUrl);
+      const cleanModalSrc = isDone ? (isLocalHost ? img.cleanedUrl : img.cleanedPreviewUrl) : origModalSrc;
+
       imgBefore.onerror = () => {
         if (img.thumbUrl && imgBefore.src !== new URL(img.thumbUrl, window.location.origin).href) {
           imgBefore.src = img.thumbUrl;
@@ -1034,11 +1185,23 @@
           imgAfter.src = fallback;
         }
       };
-      imgBefore.src = img.originalUrl;
-      imgAfter.src = img.cleanedUrl || img.originalUrl;
+      imgBefore.src = origModalSrc;
+      imgAfter.src = cleanModalSrc;
       btnDownloadCurrent.href = img.cleanedUrl || img.originalUrl;
       btnDownloadCurrent.download = isDone ? `clean_${img.filename}` : img.filename;
       btnDownloadCurrentLabel.textContent = isDone ? 'Download Cleaned Image' : 'Download Original';
+
+      // Prefetch adjacent gallery previews for instant left/right navigation
+      [idx - 1, idx + 1].forEach((adjIdx) => {
+        const adj = images[adjIdx];
+        if (!adj) return;
+        const adjOrig = adj.localUrl || (isLocalHost ? adj.originalUrl : adj.previewUrl);
+        if (adjOrig) { const im1 = new Image(); im1.src = adjOrig; }
+        if (adj.status === 'done') {
+          const adjClean = isLocalHost ? adj.cleanedUrl : adj.cleanedPreviewUrl;
+          if (adjClean) { const im2 = new Image(); im2.src = adjClean; }
+        }
+      });
 
       if (isDone) {
         modalLegend.innerHTML = `
