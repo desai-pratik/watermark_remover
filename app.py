@@ -59,6 +59,7 @@ INPAINT_METHOD = "lama" if (os.environ.get("USE_LAMA") == "1" or not LOW_MEM_MOD
 ITEMS = {}
 PROCESS_LOCK = threading.Lock()
 THUMB_LOCK = threading.Lock()
+LAST_PRUNE_TIME = 0.0
 
 
 def _get_session_id():
@@ -241,7 +242,9 @@ def list_items():
 
 @app.route("/api/upload", methods=["POST"])
 def upload_files():
-    if LOW_MEM_MODE:
+    global LAST_PRUNE_TIME
+    if LOW_MEM_MODE and (time.time() - LAST_PRUNE_TIME > 600):
+        LAST_PRUNE_TIME = time.time()
         _prune_stale_files()
 
     sid = _get_session_id()
@@ -252,15 +255,20 @@ def upload_files():
     if not uploaded_files:
         return jsonify({"error": "No files provided"}), 400
 
+    req_ids = request.form.getlist("ids")
     results = []
-    for file in uploaded_files:
+    for idx, file in enumerate(uploaded_files):
         if not file or not file.filename:
             continue
         filename = secure_filename(file.filename)
         if not filename:
             filename = f"image_{uuid.uuid4().hex[:6]}.png"
 
-        item_id = str(uuid.uuid4())
+        try:
+            item_id = str(uuid.UUID(req_ids[idx])) if idx < len(req_ids) and req_ids[idx] else str(uuid.uuid4())
+        except ValueError:
+            item_id = str(uuid.uuid4())
+
         save_name = f"{item_id}_{filename}"
         orig_path = sess_upload_dir / save_name
         file.save(str(orig_path))

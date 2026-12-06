@@ -398,67 +398,123 @@
       }
     }
 
+    function generateUuid() {
+      return (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+          const r = Math.random() * 16 | 0;
+          return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+        });
+    }
+
+    const cancelledUploadIds = new Set();
+
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
       const total = files.length;
-      const BATCH_SIZE = isLocalHost ? 5 : 3;
+      if (total === 0) return;
+
+      // 1. Render ALL photos in the grid immediately (< 0.2s) using instant local ObjectURLs
+      const queue = files.map((file) => {
+        const id = generateUuid();
+        const localUrl = URL.createObjectURL(file);
+        const imgObj = {
+          id,
+          filename: file.name,
+          localUrl,
+          originalUrl: localUrl,
+          previewUrl: localUrl,
+          thumbUrl: localUrl,
+          cleanedUrl: null,
+          cleanedPreviewUrl: null,
+          cleanedThumbUrl: null,
+          status: 'uploading',
+          size: file.size,
+          width: 0,
+          height: 0
+        };
+        images.push(imgObj);
+        appendCard(imgObj);
+        return { file, imgObj };
+      });
+      updateStats();
+      if (USE_CLIENT_LAMA) warmUpLamaWorker();
+
       let uploadedCount = 0;
+      let nextIdx = 0;
+      const failedNames = [];
+      const UPLOAD_CONCURRENCY = Math.min(total, isLocalHost ? 6 : 4);
 
-      // Show loading state in dropzone subtext
-      fileInput.disabled = true;
-      dropzone.classList.add('border-indigo-500/60', 'cursor-wait');
+      dropzone.classList.add('border-indigo-500/60');
       uploadSubtext.className = 'text-xs text-indigo-400 font-medium mt-1 flex items-center justify-center gap-1.5';
+      uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Syncing 0 / ${total} photos in parallel...`;
 
-      try {
-        for (let i = 0; i < total; i += BATCH_SIZE) {
-          const batch = files.slice(i, i + BATCH_SIZE);
-          uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Uploading ${uploadedCount} / ${total} photos...`;
+      async function uploadWorker() {
+        while (nextIdx < queue.length) {
+          const { file, imgObj } = queue[nextIdx++];
+          if (cancelledUploadIds.has(imgObj.id)) {
+            uploadedCount++;
+            continue;
+          }
 
-          const formData = new FormData();
-          const localUrls = batch.map(file => {
-            formData.append('files', file);
-            return URL.createObjectURL(file);
-          });
-
-          const res = await fetch('/api/upload', {
-            method: 'POST',
-            headers: { 'X-Session-ID': sessionId },
-            body: formData
-          });
-
-          const text = await res.text();
-          let data;
           try {
-            data = JSON.parse(text);
-          } catch {
-            localUrls.forEach(u => URL.revokeObjectURL(u));
-            throw new Error(`Server returned status ${res.status}`);
-          }
+            const formData = new FormData();
+            formData.append('files', file);
+            formData.append('ids', imgObj.id);
 
-          if (!res.ok) {
-            localUrls.forEach(u => URL.revokeObjectURL(u));
-            throw new Error(data.error || `Upload failed (${res.status})`);
-          }
-
-          if (data.uploaded) {
-            data.uploaded.forEach((item, idx) => {
-              const imgObj = normalizeServerItem(item, localUrls[idx] || null);
-              images.push(imgObj);
-              appendCard(imgObj);
+            const res = await fetch('/api/upload', {
+              method: 'POST',
+              headers: { 'X-Session-ID': sessionId },
+              body: formData
             });
-            uploadedCount += batch.length;
-            updateStats();
-            if (USE_CLIENT_LAMA) warmUpLamaWorker();
+            const data = await parseJsonSafe(res);
+
+            if (!res.ok || !data.uploaded || data.uploaded.length === 0) {
+              throw new Error(data.error || `HTTP ${res.status}`);
+            }
+
+            const serverItem = data.uploaded[0];
+            if (cancelledUploadIds.has(imgObj.id)) {
+              cancelledUploadIds.delete(imgObj.id);
+              fetch('/api/item/' + encodeURIComponent(serverItem.id), {
+                method: 'DELETE',
+                headers: { 'X-Session-ID': sessionId }
+              }).catch(() => {});
+            } else {
+              imgObj.id = serverItem.id;
+              imgObj.filename = serverItem.filename;
+              imgObj.originalUrl = serverItem.originalUrl;
+              imgObj.previewUrl = serverItem.previewUrl || serverItem.originalUrl;
+              imgObj.thumbUrl = serverItem.thumbUrl || serverItem.originalUrl;
+              imgObj.width = serverItem.width || 0;
+              imgObj.height = serverItem.height || 0;
+              imgObj.size = serverItem.size || imgObj.size;
+              imgObj.status = 'pending';
+              updateSingleCard(imgObj);
+            }
+          } catch (err) {
+            failedNames.push(`${file.name} (${err.message})`);
+            if (imgObj.localUrl) URL.revokeObjectURL(imgObj.localUrl);
+            images = images.filter(i => i.id !== imgObj.id);
+            const card = document.getElementById(`card-${imgObj.id}`);
+            if (card) card.remove();
           }
+
+          uploadedCount++;
+          updateStats();
+          uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Synced ${uploadedCount} / ${total} photos...`;
         }
-      } catch (err) {
-      alert('Upload failed: ' + err.message);
-    } finally {
-      fileInput.disabled = false;
-      dropzone.classList.remove('border-indigo-500/60', 'cursor-wait');
+      }
+
+      await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, () => uploadWorker()));
+
+      dropzone.classList.remove('border-indigo-500/60');
       uploadSubtext.className = 'text-xs text-zinc-500 mt-1';
       uploadSubtext.textContent = DEFAULT_UPLOAD_SUBTEXT;
-    }
+
+      if (failedNames.length > 0) {
+        alert('Some uploads failed:\n' + failedNames.slice(0, 5).join('\n'));
+      }
     }
 
     // Update Stats & Toolbar without wiping DOM cards
@@ -492,6 +548,9 @@
       if (status === 'done') {
         return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Cleaned</span>`;
       }
+      if (status === 'uploading') {
+        return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20 inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 border-2 border-sky-400 border-t-transparent rounded-full animate-spin"></span> Uploading</span>`;
+      }
       if (status === 'processing') {
         return `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing</span>`;
       }
@@ -501,6 +560,7 @@
     function buildCardHTML(img) {
       const displayUrl = img.cleanedThumbUrl || img.cleanedUrl || img.localUrl || img.thumbUrl || img.originalUrl;
       const statusBadge = getStatusBadgeHTML(img.status);
+      const dimsLabel = img.width > 0 ? `${img.width} × ${img.height} • ` : '';
 
       return `
         <div class="relative aspect-square bg-zinc-950 overflow-hidden cursor-pointer" onclick="openPreview('${img.id}')">
@@ -515,7 +575,7 @@
         <div class="p-3.5 flex-1 flex flex-col justify-between">
           <div>
             <p class="text-xs font-medium text-zinc-200 truncate" title="${img.filename}">${img.filename}</p>
-            <p class="text-[11px] text-zinc-500 mt-0.5">${img.width} × ${img.height} • ${(img.size / 1024).toFixed(0)} KB</p>
+            <p class="text-[11px] text-zinc-500 mt-0.5">${dimsLabel}${(img.size / 1024).toFixed(0)} KB</p>
           </div>
           <div class="mt-3 flex items-center gap-2 pt-2 border-t border-zinc-800/80">
             ${img.status === 'done' ? `
@@ -527,6 +587,10 @@
               </button>
               <button onclick="processSingle('${img.id}', true)" class="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition" title="Retry with better erase">
                 <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+              </button>
+            ` : img.status === 'uploading' ? `
+              <button disabled class="flex-1 py-1.5 px-2 rounded-lg bg-zinc-800/80 text-zinc-400 text-xs font-medium flex items-center justify-center gap-1.5 cursor-wait">
+                <span class="inline-block w-3 h-3 border-2 border-sky-400 border-t-transparent rounded-full animate-spin"></span> Uploading...
               </button>
             ` : `
               <button onclick="processSingle('${img.id}')" class="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-400 text-xs font-medium flex items-center justify-center gap-1 transition">
@@ -886,7 +950,7 @@
     // Process a single image (or retry with stronger 2-pass erase when retry=true)
     async function processSingle(id, retry = false) {
       const img = images.find(i => i.id === id);
-      if (!img || img.status === 'processing') return;
+      if (!img || img.status === 'processing' || img.status === 'uploading') return;
 
       const prevStatus = img.status;
       img.status = 'processing';
@@ -1059,6 +1123,10 @@
     // Remove single image (also deletes from uploads/cleaned on server)
     async function removeImage(id) {
       const idx = images.findIndex(i => i.id === id);
+      const wasUploading = idx !== -1 && images[idx].status === 'uploading';
+      if (wasUploading) {
+        cancelledUploadIds.add(id);
+      }
       if (idx !== -1 && images[idx].localUrl) {
         URL.revokeObjectURL(images[idx].localUrl);
       }
@@ -1075,6 +1143,7 @@
           updateModalMeta();
         }
       }
+      if (wasUploading) return;
       try {
         await fetch('/api/item/' + encodeURIComponent(id), {
           method: 'DELETE',
@@ -1111,6 +1180,7 @@
     function getStatusDotClass(status) {
       if (status === 'done') return 'bg-emerald-400';
       if (status === 'processing') return 'bg-indigo-400 animate-pulse';
+      if (status === 'uploading') return 'bg-sky-400 animate-pulse';
       return 'bg-amber-400';
     }
 
@@ -1219,10 +1289,12 @@
         `;
         btnModalRetry.classList.add('hidden');
         btnModalProcess.classList.remove('hidden');
-        btnModalProcess.disabled = img.status === 'processing';
-        btnModalProcess.innerHTML = img.status === 'processing'
-          ? `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing...`
-          : `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark`;
+        btnModalProcess.disabled = img.status === 'processing' || img.status === 'uploading';
+        btnModalProcess.innerHTML = img.status === 'uploading'
+          ? `<span class="inline-block w-3.5 h-3.5 border-2 border-sky-400 border-t-transparent rounded-full animate-spin"></span> Uploading...`
+          : img.status === 'processing'
+            ? `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processing...`
+            : `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Clean Watermark`;
         lucide.createIcons({ nodes: [btnModalProcess] });
       }
     }
