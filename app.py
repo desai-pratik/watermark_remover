@@ -4,6 +4,7 @@ Web UI Studio for Bulk Watermark Removal with Seamless Texture Synthesis.
 Run:
     python app.py
 """
+import contextlib
 import gc
 import io
 import os
@@ -29,7 +30,11 @@ from flask import Flask, jsonify, render_template, request, send_file, send_from
 from werkzeug.utils import secure_filename
 
 # Import the core watermark removal engine
-from lama_inpaint import apply_lama_patches_b64, extract_lama_patches_b64
+from lama_inpaint import (
+    apply_lama_patches_b64,
+    extract_lama_patches_b64,
+    extract_mask_clusters_for_client,
+)
 from remover import full_watermark_and_logo_mask, inpaint
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -386,6 +391,34 @@ def apply_patches():
     return jsonify(payload)
 
 
+@app.route("/api/detect-mask", methods=["POST"])
+def detect_mask_endpoint():
+    """Fast in-memory watermark mask detection on a ~1024px JPEG preview (zero 2K upload/disk I/O)."""
+    file = request.files.get("file")
+    if not file:
+        return jsonify({"error": "No preview file provided"}), 400
+
+    try:
+        orig_w = int(request.form.get("origW", "0"))
+        orig_h = int(request.form.get("origH", "0"))
+    except ValueError:
+        return jsonify({"error": "Invalid image dimensions"}), 400
+    retry = request.form.get("retry") == "1"
+
+    raw = np.frombuffer(file.read(), dtype=np.uint8)
+    small = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    if small is None:
+        return jsonify({"error": "Could not decode preview image"}), 400
+
+    if orig_w <= 0 or orig_h <= 0:
+        orig_h, orig_w = small.shape[:2]
+
+    mask_small = full_watermark_and_logo_mask(small, enhanced=retry)
+    clusters = extract_mask_clusters_for_client(mask_small, orig_w, orig_h, enhanced=retry)
+    del raw, small, mask_small
+    return jsonify({"success": True, "clusters": clusters})
+
+
 @app.route("/api/process", methods=["POST"])
 def process_image():
     sid = _get_session_id()
@@ -401,8 +434,9 @@ def process_image():
     clean_path.parent.mkdir(parents=True, exist_ok=True)
     rel_clean = clean_path.relative_to(CLEANED_DIR).as_posix()
 
-    # Serialize AI inference so peak RAM stays minimal on 512MB cloud tiers
-    with PROCESS_LOCK:
+    # Serialize AI inference only on 512MB cloud tiers; run parallel locally
+    lock_ctx = PROCESS_LOCK if LOW_MEM_MODE else contextlib.nullcontext()
+    with lock_ctx:
         img = cv2.imread(str(orig_path))
         if img is None:
             return jsonify({"error": "Could not read image file"}), 500

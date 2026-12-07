@@ -745,7 +745,72 @@
       return bytes;
     }
 
-    function createLamaWorkerInstance() {
+    const CLEANED_CACHE_NAME = 'cleaned-outputs-v1';
+    const cleanedFallbackBlobs = new Map();
+    const hardwareCores = navigator.hardwareConcurrency || 4;
+    const lowRamDevice = navigator.deviceMemory && navigator.deviceMemory <= 4;
+    const LAMA_POOL_SIZE = lowRamDevice || hardwareCores <= 2 ? 1 : (hardwareCores >= 8 ? 3 : 2);
+
+    const lamaPool = [];
+    let lamaPoolInitPromise = null;
+    let cachedModelBytes = null;
+
+    function revokeImgCleanedUrls(img) {
+      if (!img) return;
+      for (const field of ['cleanedUrl', 'cleanedPreviewUrl', 'cleanedThumbUrl']) {
+        const u = img[field];
+        if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+      }
+    }
+
+    async function storeCleanedBlob(cacheKey, blob) {
+      cleanedFallbackBlobs.delete(cacheKey);
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open(CLEANED_CACHE_NAME);
+          await cache.put('/__cleaned__/' + encodeURIComponent(cacheKey), new Response(blob, {
+            headers: { 'Content-Type': blob.type || 'image/png' }
+          }));
+          return;
+        } catch (err) {
+          console.warn('Cleaned Cache API write skipped:', err);
+        }
+      }
+      cleanedFallbackBlobs.set(cacheKey, blob);
+    }
+
+    async function loadCleanedBlob(img) {
+      if (img.cleanedCacheKey) {
+        if ('caches' in window) {
+          try {
+            const cache = await caches.open(CLEANED_CACHE_NAME);
+            const match = await cache.match('/__cleaned__/' + encodeURIComponent(img.cleanedCacheKey));
+            if (match) return await match.blob();
+          } catch (err) {}
+        }
+        if (cleanedFallbackBlobs.has(img.cleanedCacheKey)) {
+          return cleanedFallbackBlobs.get(img.cleanedCacheKey);
+        }
+      }
+      if (img.cleanedUrl) {
+        const res = await fetch(img.cleanedUrl);
+        if (res.ok) return await res.blob();
+      }
+      return null;
+    }
+
+    async function deleteCleanedBlob(cacheKey) {
+      if (!cacheKey) return;
+      cleanedFallbackBlobs.delete(cacheKey);
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open(CLEANED_CACHE_NAME);
+          await cache.delete('/__cleaned__/' + encodeURIComponent(cacheKey));
+        } catch (err) {}
+      }
+    }
+
+    function createLamaWorkerInstance(pendingMap) {
       const workerSource = `
         importScripts('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js');
         ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
@@ -813,69 +878,147 @@
       const worker = new Worker(URL.createObjectURL(blob));
       worker.onmessage = (e) => {
         const { id, ok, outBuf, error } = e.data;
-        const pending = workerPendingMap.get(id);
+        const pending = pendingMap.get(id);
         if (!pending) return;
-        workerPendingMap.delete(id);
+        pendingMap.delete(id);
         if (ok) pending.resolve(outBuf);
         else pending.reject(new Error(error || 'Worker error'));
       };
       worker.onerror = (err) => {
-        for (const p of workerPendingMap.values()) p.reject(new Error(err.message || 'Worker crashed'));
-        workerPendingMap.clear();
+        for (const p of pendingMap.values()) p.reject(new Error(err.message || 'Worker crashed'));
+        pendingMap.clear();
       };
       return worker;
     }
 
-    function ensureLamaWorkerReady(onStatus) {
-      if (lamaWorkerReadyPromise) return lamaWorkerReadyPromise;
-      lamaWorkerReadyPromise = (async () => {
-        const bytes = await fetchModelBytesWithProgress(onStatus);
+    function createPoolSlot(bytesCopy) {
+      const pendingMap = new Map();
+      const worker = createLamaWorkerInstance(pendingMap);
+      const id = ++workerReqCounter;
+      const readyPromise = new Promise((resolve, reject) => {
+        pendingMap.set(id, { resolve, reject });
+        worker.postMessage({ id, type: 'init', bytes: bytesCopy.buffer }, [bytesCopy.buffer]);
+      });
+      return { worker, pendingMap, busy: false, ready: false, readyPromise };
+    }
+
+    const slotWaiters = [];
+    function releasePoolSlot(slot) {
+      slot.busy = false;
+      if (slotWaiters.length > 0 && slot.ready) {
+        const nextResolve = slotWaiters.shift();
+        slot.busy = true;
+        nextResolve(slot);
+      }
+    }
+
+    async function acquirePoolSlot(onStatus) {
+      await ensureLamaWorkerPool(onStatus);
+      for (const slot of lamaPool) {
+        if (slot.ready && !slot.busy) {
+          slot.busy = true;
+          return slot;
+        }
+      }
+      return new Promise((resolve) => slotWaiters.push(resolve));
+    }
+
+    function ensureLamaWorkerPool(onStatus) {
+      if (lamaPoolInitPromise) return lamaPoolInitPromise;
+      lamaPoolInitPromise = (async () => {
+        if (!cachedModelBytes) {
+          cachedModelBytes = await fetchModelBytesWithProgress(onStatus);
+        }
         if (onStatus) onStatus('Initializing LaMa AI...');
-        if (!lamaWorker) lamaWorker = createLamaWorkerInstance();
-        const id = ++workerReqCounter;
-        await new Promise((resolve, reject) => {
-          workerPendingMap.set(id, { resolve, reject });
-          lamaWorker.postMessage({ id, type: 'init', bytes: bytes.buffer }, [bytes.buffer]);
-        });
-        return lamaWorker;
+        if (lamaPool.length === 0) {
+          const primarySlot = createPoolSlot(cachedModelBytes.slice());
+          lamaPool.push(primarySlot);
+          await primarySlot.readyPromise;
+          primarySlot.ready = true;
+        } else {
+          await lamaPool[0].readyPromise;
+          lamaPool[0].ready = true;
+        }
+
+        // Initialize remaining workers in background for multi-core speed
+        const extraPromises = [];
+        for (let i = lamaPool.length; i < LAMA_POOL_SIZE; i++) {
+          const extraSlot = createPoolSlot(cachedModelBytes.slice());
+          lamaPool.push(extraSlot);
+          const p = extraSlot.readyPromise
+            .then(() => {
+              extraSlot.ready = true;
+              releasePoolSlot(extraSlot);
+            })
+            .catch((err) => {
+              console.warn('Extra WASM worker skipped:', err);
+              const idx = lamaPool.indexOf(extraSlot);
+              if (idx > 0) lamaPool.splice(idx, 1);
+              try { extraSlot.worker.terminate(); } catch (e) {}
+            });
+          extraPromises.push(p);
+        }
+        Promise.all(extraPromises).then(() => { cachedModelBytes = null; }).catch(() => {});
+        return lamaPool;
       })().catch((err) => {
-        lamaWorkerReadyPromise = null;
+        lamaPoolInitPromise = null;
         throw err;
       });
-      return lamaWorkerReadyPromise;
+      return lamaPoolInitPromise;
     }
 
     function warmUpLamaWorker() {
-      if (!USE_CLIENT_LAMA || lamaWorkerReadyPromise || !('caches' in window)) return;
-      // Only pre-warm in background if model is already cached locally (avoid competing with uploads)
+      if (!USE_CLIENT_LAMA || lamaPoolInitPromise || !('caches' in window)) return;
       caches.open('lama-model-v1')
         .then(cache => cache.match('/api/model'))
         .then(cached => {
-          if (cached) ensureLamaWorkerReady(null).catch(() => {});
+          if (cached) ensureLamaWorkerPool(null).catch(() => {});
         })
         .catch(() => {});
     }
 
-    function loadB64To512Data(b64) {
+    function loadB64ToCanvasData(b64, width, height) {
       return new Promise((resolve, reject) => {
         const image = new Image();
         image.onload = () => {
           const canvas = document.createElement('canvas');
-          canvas.width = 512;
-          canvas.height = 512;
+          canvas.width = width;
+          canvas.height = height;
           const ctx = canvas.getContext('2d');
-          ctx.drawImage(image, 0, 0, 512, 512);
-          resolve(ctx.getImageData(0, 0, 512, 512).data);
+          ctx.drawImage(image, 0, 0, width, height);
+          const data = ctx.getImageData(0, 0, width, height).data;
+          canvas.width = 0;
+          canvas.height = 0;
+          resolve(data);
         };
-        image.onerror = () => reject(new Error('Failed to decode patch image'));
+        image.onerror = () => reject(new Error('Failed to decode mask image'));
         image.src = 'data:image/png;base64,' + b64;
       });
     }
 
+    async function runLama512RawInPool(imgArr, maskArr, enhanced, onStatus) {
+      const slot = await acquirePoolSlot(onStatus);
+      try {
+        if (onStatus) onStatus('Running LaMa AI...');
+        const id = ++workerReqCounter;
+        const outBuf = await new Promise((resolve, reject) => {
+          slot.pendingMap.set(id, { resolve, reject });
+          slot.worker.postMessage(
+            { id, type: 'run', imgBuf: imgArr.buffer, maskBuf: maskArr.buffer, enhanced },
+            [imgArr.buffer, maskArr.buffer]
+          );
+        });
+        return new Uint8ClampedArray(outBuf);
+      } finally {
+        releasePoolSlot(slot);
+      }
+    }
+
     async function runLama512InWorker(patchB64, maskB64, enhanced, onStatus) {
-      const worker = await ensureLamaWorkerReady(onStatus);
-      if (onStatus) onStatus('Running LaMa AI...');
-      const [rgba, mRgba] = await Promise.all([loadB64To512Data(patchB64), loadB64To512Data(maskB64)]);
+      const [rgba, mRgba] = await Promise.all([
+        loadB64ToCanvasData(patchB64, 512, 512),
+        loadB64ToCanvasData(maskB64, 512, 512)
+      ]);
       const nPix = 512 * 512;
       const imgArr = new Float32Array(3 * nPix);
       const maskArr = new Float32Array(nPix);
@@ -888,16 +1031,7 @@
         maskArr[i] = mRgba[p] > 0 ? 1.0 : 0.0;
       }
 
-      const id = ++workerReqCounter;
-      const outBuf = await new Promise((resolve, reject) => {
-        workerPendingMap.set(id, { resolve, reject });
-        worker.postMessage(
-          { id, type: 'run', imgBuf: imgArr.buffer, maskBuf: maskArr.buffer, enhanced },
-          [imgArr.buffer, maskArr.buffer]
-        );
-      });
-
-      const u8Chw = new Uint8ClampedArray(outBuf);
+      const u8Chw = await runLama512RawInPool(imgArr, maskArr, enhanced, onStatus);
       const canvas = document.createElement('canvas');
       canvas.width = 512;
       canvas.height = 512;
@@ -912,7 +1046,231 @@
         dst[p + 3] = 255;
       }
       ctx.putImageData(imgData, 0, 0);
-      return canvas.toDataURL('image/png');
+      const url = canvas.toDataURL('image/png');
+      canvas.width = 0;
+      canvas.height = 0;
+      return url;
+    }
+
+    function canvasToBlobAsync(canvas, mime, quality) {
+      return new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('Canvas encode failed'));
+        }, mime, quality);
+      });
+    }
+
+    async function makeScaledJpegBlob(source, origW, origH, maxEdge, quality) {
+      const scale = Math.min(1, maxEdge / Math.max(origW, origH));
+      const tw = Math.max(1, Math.round(origW * scale));
+      const th = Math.max(1, Math.round(origH * scale));
+      const c = document.createElement('canvas');
+      c.width = tw;
+      c.height = th;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, tw, th);
+      try {
+        return await canvasToBlobAsync(c, 'image/jpeg', quality);
+      } finally {
+        c.width = 0;
+        c.height = 0;
+      }
+    }
+
+    function computeSoftMaskAlpha(subMaskRgba, w, h) {
+      const n = w * h;
+      const alpha = new Float32Array(n);
+      for (let y = 0; y < h; y++) {
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const i = rowOff + x;
+          if (subMaskRgba[i * 4] === 0) continue;
+          let sum = 0;
+          let cnt = 0;
+          const y0 = Math.max(0, y - 2), y1 = Math.min(h - 1, y + 2);
+          const x0 = Math.max(0, x - 2), x1 = Math.min(w - 1, x + 2);
+          for (let yy = y0; yy <= y1; yy++) {
+            const ro = yy * w;
+            for (let xx = x0; xx <= x1; xx++) {
+              if (subMaskRgba[(ro + xx) * 4] > 0) sum += 1;
+              cnt += 1;
+            }
+          }
+          alpha[i] = sum / cnt;
+        }
+      }
+      return alpha;
+    }
+
+    async function processLocalFileFast(img, retry, onStatus) {
+      if (onStatus) onStatus('Detecting watermark...');
+      const origBitmap = await createImageBitmap(img.rawFile);
+      const origW = origBitmap.width;
+      const origH = origBitmap.height;
+      img.width = origW;
+      img.height = origH;
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = origW;
+      outCanvas.height = origH;
+      const outCtx = outCanvas.getContext('2d');
+
+      try {
+        // 1. Send <=1024px JPEG (~90-150 KB) for mask detection only
+        const detectBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1024, 0.88);
+        const fd = new FormData();
+        fd.append('file', detectBlob, 'detect.jpg');
+        fd.append('origW', String(origW));
+        fd.append('origH', String(origH));
+        fd.append('retry', retry ? '1' : '0');
+
+        const detectRes = await fetch('/api/detect-mask', {
+          method: 'POST',
+          headers: { 'X-Session-ID': sessionId },
+          body: fd
+        });
+        const detectData = await parseJsonSafe(detectRes);
+        if (!detectRes.ok || !detectData.success) {
+          return { ok: false, status: detectRes.status, data: detectData };
+        }
+
+        const clusters = detectData.clusters || [];
+        let cleanedBlob;
+
+        if (clusters.length === 0) {
+          cleanedBlob = img.rawFile;
+        } else {
+          outCtx.drawImage(origBitmap, 0, 0);
+
+          const cropCanvas = document.createElement('canvas');
+          const cropCtx = cropCanvas.getContext('2d');
+          const in512Canvas = document.createElement('canvas');
+          in512Canvas.width = 512;
+          in512Canvas.height = 512;
+          const in512Ctx = in512Canvas.getContext('2d');
+          in512Ctx.imageSmoothingEnabled = true;
+          in512Ctx.imageSmoothingQuality = 'high';
+          const out512Canvas = document.createElement('canvas');
+          out512Canvas.width = 512;
+          out512Canvas.height = 512;
+          const out512Ctx = out512Canvas.getContext('2d');
+          const resSCanvas = document.createElement('canvas');
+          const resSCtx = resSCanvas.getContext('2d');
+          resSCtx.imageSmoothingEnabled = true;
+          resSCtx.imageSmoothingQuality = 'high';
+
+          try {
+            const nPix512 = 512 * 512;
+            for (const c of clusters) {
+              const subW = c.x2 - c.x1;
+              const subH = c.y2 - c.y1;
+              const S = c.S;
+
+              cropCanvas.width = S;
+              cropCanvas.height = S;
+              cropCtx.drawImage(outCanvas, c.x1, c.y1, subW, subH, 0, 0, subW, subH);
+              if (subW < S) {
+                cropCtx.drawImage(cropCanvas, subW - 1, 0, 1, subH, subW, 0, S - subW, subH);
+              }
+              if (subH < S) {
+                cropCtx.drawImage(cropCanvas, 0, subH - 1, S, 1, 0, subH, S, S - subH);
+              }
+
+              in512Ctx.drawImage(cropCanvas, 0, 0, S, S, 0, 0, 512, 512);
+              const in512Data = in512Ctx.getImageData(0, 0, 512, 512).data;
+              const [m512Rgba, subMaskRgba] = await Promise.all([
+                loadB64ToCanvasData(c.mask512B64, 512, 512),
+                loadB64ToCanvasData(c.subMaskB64, subW, subH)
+              ]);
+
+              const imgArr = new Float32Array(3 * nPix512);
+              const maskArr = new Float32Array(nPix512);
+              for (let i = 0; i < nPix512; i++) {
+                const p = i * 4;
+                imgArr[i] = in512Data[p] / 255.0;
+                imgArr[nPix512 + i] = in512Data[p + 1] / 255.0;
+                imgArr[2 * nPix512 + i] = in512Data[p + 2] / 255.0;
+                maskArr[i] = m512Rgba[p] > 0 ? 1.0 : 0.0;
+              }
+
+              const u8Chw = await runLama512RawInPool(imgArr, maskArr, !!retry, onStatus);
+              const out512Img = out512Ctx.createImageData(512, 512);
+              const dst512 = out512Img.data;
+              for (let i = 0; i < nPix512; i++) {
+                const p = i * 4;
+                dst512[p] = u8Chw[i];
+                dst512[p + 1] = u8Chw[nPix512 + i];
+                dst512[p + 2] = u8Chw[2 * nPix512 + i];
+                dst512[p + 3] = 255;
+              }
+              out512Ctx.putImageData(out512Img, 0, 0);
+
+              resSCanvas.width = S;
+              resSCanvas.height = S;
+              resSCtx.drawImage(out512Canvas, 0, 0, 512, 512, 0, 0, S, S);
+              const resSub = resSCtx.getImageData(0, 0, subW, subH).data;
+              const origSubImg = outCtx.getImageData(c.x1, c.y1, subW, subH);
+              const origSub = origSubImg.data;
+
+              const softAlpha = retry ? computeSoftMaskAlpha(subMaskRgba, subW, subH) : null;
+              const subPix = subW * subH;
+              for (let i = 0; i < subPix; i++) {
+                const p = i * 4;
+                if (subMaskRgba[p] === 0) continue;
+                const a = softAlpha ? softAlpha[i] : 1.0;
+                if (a >= 0.999) {
+                  origSub[p] = resSub[p];
+                  origSub[p + 1] = resSub[p + 1];
+                  origSub[p + 2] = resSub[p + 2];
+                } else if (a > 0) {
+                  const inv = 1.0 - a;
+                  origSub[p] = Math.round(resSub[p] * a + origSub[p] * inv);
+                  origSub[p + 1] = Math.round(resSub[p + 1] * a + origSub[p + 1] * inv);
+                  origSub[p + 2] = Math.round(resSub[p + 2] * a + origSub[p + 2] * inv);
+                }
+              }
+              outCtx.putImageData(origSubImg, c.x1, c.y1);
+            }
+          } finally {
+            cropCanvas.width = 0; cropCanvas.height = 0;
+            in512Canvas.width = 0; in512Canvas.height = 0;
+            out512Canvas.width = 0; out512Canvas.height = 0;
+            resSCanvas.width = 0; resSCanvas.height = 0;
+          }
+
+          const outMime = img.rawFile.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+          cleanedBlob = await canvasToBlobAsync(outCanvas, outMime, outMime === 'image/jpeg' ? 0.95 : undefined);
+        }
+
+        const thumbSrc = clusters.length === 0 ? origBitmap : outCanvas;
+        const [thumbBlob, previewBlob] = await Promise.all([
+          makeScaledJpegBlob(thumbSrc, origW, origH, 420, 0.84),
+          makeScaledJpegBlob(thumbSrc, origW, origH, 1280, 0.90)
+        ]);
+
+        const cacheKey = `${img.id}_${retry ? 'r' : 'c'}_${Date.now()}`;
+        await storeCleanedBlob(cacheKey, cleanedBlob);
+        if (img.cleanedCacheKey) deleteCleanedBlob(img.cleanedCacheKey);
+
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            success: true,
+            cleanedCacheKey: cacheKey,
+            cleanedUrl: URL.createObjectURL(cleanedBlob),
+            cleanedPreviewUrl: URL.createObjectURL(previewBlob),
+            cleanedThumbUrl: URL.createObjectURL(thumbBlob)
+          }
+        };
+      } finally {
+        try { origBitmap.close(); } catch (e) {}
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
     }
 
     async function preparePatchesOnServer(img, retry, onStatus) {
@@ -949,6 +1307,10 @@
     }
 
     async function executeEraseRequest(img, retry, onStatus) {
+      if (USE_CLIENT_LAMA && img.rawFile) {
+        return await processLocalFileFast(img, retry, onStatus);
+      }
+
       await ensureUploaded(img, onStatus);
       if (USE_CLIENT_LAMA) {
         try {
@@ -973,6 +1335,8 @@
     }
 
     function applyEraseSuccess(img, data) {
+      revokeImgCleanedUrls(img);
+      img.cleanedCacheKey = data.cleanedCacheKey || null;
       img.cleanedUrl = data.cleanedUrl;
       img.cleanedPreviewUrl = data.cleanedPreviewUrl || data.cleanedUrl;
       img.cleanedThumbUrl = data.cleanedThumbUrl || data.cleanedUrl;
@@ -1032,7 +1396,41 @@
         progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Processed ${finishedCount}/${total} images...`;
       }
 
-      if (USE_CLIENT_LAMA) {
+      const allFastLocal = USE_CLIENT_LAMA && pendingList.every(img => !!img.rawFile);
+      if (allFastLocal) {
+        await ensureLamaWorkerPool((msg) => {
+          progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg}`;
+        });
+        const CONCURRENCY = Math.min(lamaPool.length || LAMA_POOL_SIZE, total);
+        async function fastWorker() {
+          while (nextIndex < total && !abortBatch) {
+            const img = pendingList[nextIndex++];
+            img.status = 'processing';
+            updateSingleCard(img);
+
+            try {
+              const result = await processLocalFileFast(img, false, null);
+              if (result.ok) {
+                applyEraseSuccess(img, result.data);
+                completedCount++;
+              } else {
+                img.status = 'pending';
+                lastError = result.data.error || `HTTP ${result.status}`;
+                if (result.status === 404) abortBatch = true;
+              }
+            } catch (err) {
+              img.status = 'pending';
+              lastError = err.message;
+            }
+
+            finishedCount++;
+            updateSingleCard(img);
+            updateStats();
+            updateBatchProgress();
+          }
+        }
+        await Promise.all(Array.from({ length: CONCURRENCY }, () => fastWorker()));
+      } else if (USE_CLIENT_LAMA) {
         // Pipeline: prepare next image's patches while browser Web Worker runs LaMa on current image
         let prefetchedPrep = null;
         for (let i = 0; i < total && !abortBatch; i++) {
@@ -1041,18 +1439,33 @@
           updateSingleCard(img);
 
           try {
-            const prep = prefetchedPrep || await preparePatchesOnServer(img, false, (msg) => {
-              progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
-            });
+            const prep = img.rawFile
+              ? { ok: true, localDirect: true }
+              : (prefetchedPrep || await preparePatchesOnServer(img, false, (msg) => {
+                  progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
+                }));
             prefetchedPrep = null;
             if (!prep.ok) {
               img.status = 'pending';
               lastError = prep.data.error || `HTTP ${prep.status}`;
               if (prep.status === 404) abortBatch = true;
+            } else if (prep.localDirect) {
+              const result = await processLocalFileFast(img, false, (msg) => {
+                progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
+              });
+              if (result.ok) {
+                applyEraseSuccess(img, result.data);
+                completedCount++;
+              } else {
+                img.status = 'pending';
+                lastError = result.data.error || `HTTP ${result.status}`;
+              }
             } else {
               // Start uploading + preparing next image while worker processes current image
               const nextImg = (i + 1 < total && !abortBatch) ? pendingList[i + 1] : null;
-              const nextPrepPromise = nextImg ? preparePatchesOnServer(nextImg, false, null).catch(() => null) : null;
+              const nextPrepPromise = (nextImg && !nextImg.rawFile)
+                ? preparePatchesOnServer(nextImg, false, null).catch(() => null)
+                : null;
 
               let result;
               try {
@@ -1135,9 +1548,122 @@
 
     btnProcessAll.addEventListener('click', processAll);
 
-    // Download All ZIP
-    btnDownloadAll.addEventListener('click', () => {
-      window.location.href = '/api/download-all?sid=' + encodeURIComponent(sessionId);
+    const CRC32_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+
+    function crc32Bytes(u8) {
+      let c = 0xffffffff;
+      for (let i = 0; i < u8.length; i++) c = CRC32_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+
+    function buildStoredZipBlob(entries) {
+      const enc = new TextEncoder();
+      const parts = [];
+      const central = [];
+      let offset = 0;
+
+      for (const entry of entries) {
+        const nameBytes = enc.encode(entry.name);
+        const data = entry.data;
+        const crc = crc32Bytes(data);
+
+        const lh = new Uint8Array(30 + nameBytes.length);
+        const lhv = new DataView(lh.buffer);
+        lhv.setUint32(0, 0x04034b50, true);
+        lhv.setUint16(4, 20, true);
+        lhv.setUint16(6, 0x0800, true);
+        lhv.setUint16(8, 0, true);
+        lhv.setUint32(14, crc, true);
+        lhv.setUint32(18, data.length, true);
+        lhv.setUint32(22, data.length, true);
+        lhv.setUint16(26, nameBytes.length, true);
+        lh.set(nameBytes, 30);
+        parts.push(lh, data);
+
+        const cd = new Uint8Array(46 + nameBytes.length);
+        const cdv = new DataView(cd.buffer);
+        cdv.setUint32(0, 0x02014b50, true);
+        cdv.setUint16(4, 20, true);
+        cdv.setUint16(6, 20, true);
+        cdv.setUint16(8, 0x0800, true);
+        cdv.setUint16(10, 0, true);
+        cdv.setUint32(16, crc, true);
+        cdv.setUint32(20, data.length, true);
+        cdv.setUint32(24, data.length, true);
+        cdv.setUint16(28, nameBytes.length, true);
+        cdv.setUint32(42, offset, true);
+        cd.set(nameBytes, 46);
+        central.push(cd);
+
+        offset += lh.length + data.length;
+      }
+
+      let cdSize = 0;
+      for (const cd of central) { parts.push(cd); cdSize += cd.length; }
+
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+      parts.push(eocd);
+
+      return new Blob(parts, { type: 'application/zip' });
+    }
+
+    // Download All ZIP (instant local ZIP for browser-cleaned items, server ZIP otherwise)
+    btnDownloadAll.addEventListener('click', async () => {
+      const doneList = images.filter(img => img.status === 'done');
+      if (doneList.length === 0) return;
+
+      const hasLocalCleaned = doneList.some(img => !!img.cleanedCacheKey || (img.cleanedUrl && img.cleanedUrl.startsWith('blob:')));
+      if (!hasLocalCleaned) {
+        window.location.href = '/api/download-all?sid=' + encodeURIComponent(sessionId);
+        return;
+      }
+
+      const origHTML = btnDownloadAll.innerHTML;
+      btnDownloadAll.disabled = true;
+      btnDownloadAll.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span> Packing ZIP...`;
+      try {
+        const usedNames = new Set();
+        const entries = [];
+        for (const img of doneList) {
+          const blob = await loadCleanedBlob(img);
+          if (!blob) continue;
+          let zipName = `clean_${img.filename}`;
+          if (usedNames.has(zipName)) zipName = `${img.id.slice(0, 6)}_${zipName}`;
+          usedNames.add(zipName);
+          entries.push({ name: zipName, data: new Uint8Array(await blob.arrayBuffer()) });
+        }
+        if (entries.length === 0) {
+          alert('No cleaned files found to download.');
+          return;
+        }
+        const zipBlob = buildStoredZipBlob(entries);
+        const zipUrl = URL.createObjectURL(zipBlob);
+        const a = document.createElement('a');
+        a.href = zipUrl;
+        a.download = 'cleaned_images.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(zipUrl), 15000);
+      } finally {
+        btnDownloadAll.disabled = false;
+        btnDownloadAll.innerHTML = origHTML;
+        lucide.createIcons({ nodes: [btnDownloadAll] });
+      }
     });
 
     // Clear All
@@ -1147,7 +1673,11 @@
           method: 'POST',
           headers: { 'X-Session-ID': sessionId }
         });
-        images.forEach(img => { if (img.localUrl) URL.revokeObjectURL(img.localUrl); });
+        images.forEach(img => {
+          if (img.localUrl) URL.revokeObjectURL(img.localUrl);
+          revokeImgCleanedUrls(img);
+          if (img.cleanedCacheKey) deleteCleanedBlob(img.cleanedCacheKey);
+        });
         images = [];
         closePreview();
         updateUI();
@@ -1162,8 +1692,10 @@
       if (wasUploading) {
         cancelledUploadIds.add(id);
       }
-      if (removed && removed.localUrl) {
-        URL.revokeObjectURL(removed.localUrl);
+      if (removed) {
+        if (removed.localUrl) URL.revokeObjectURL(removed.localUrl);
+        revokeImgCleanedUrls(removed);
+        if (removed.cleanedCacheKey) deleteCleanedBlob(removed.cleanedCacheKey);
       }
       images = images.filter(i => i.id !== id);
       updateUI();

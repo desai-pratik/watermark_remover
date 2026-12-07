@@ -113,9 +113,8 @@ class LamaInpainter:
         return result_img
 
 
-def _iter_cluster_crops(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False):
-    """Yield standardized square cluster crop descriptors shared by server & browser LaMa."""
-    img_h, img_w = img_bgr.shape[:2]
+def _iter_cluster_boxes(img_h: int, img_w: int, mask: np.ndarray, enhanced: bool = False):
+    """Yield square cluster coordinates and sub-masks without requiring image pixel allocation."""
     bin_mask = (mask > 0).astype(np.uint8) * 255
     cluster_dilate = max(25, int(min(img_h, img_w) * 0.03)) | 1
     k_cluster = cv2.getStructuringElement(cv2.MORPH_RECT, (cluster_dilate, cluster_dilate))
@@ -141,26 +140,38 @@ def _iter_cluster_crops(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = 
             x1 = max(0, min(img_w - S, cx - S // 2))
             y1 = max(0, min(img_h - S, cy - S // 2))
             x2, y2 = x1 + S, y1 + S
-            sub_img = img_bgr[y1:y2, x1:x2]
             sub_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
-            padded_img, padded_mask = sub_img, sub_mask
+            pad_b, pad_r = 0, 0
+            padded_mask = sub_mask
         else:
             x1 = max(0, cx - S // 2)
             y1 = max(0, cy - S // 2)
             x2 = min(img_w, x1 + S)
             y2 = min(img_h, y1 + S)
-            sub_img = img_bgr[y1:y2, x1:x2]
             sub_mask = np.where(cluster_region[y1:y2, x1:x2], bin_mask[y1:y2, x1:x2], 0).astype(np.uint8)
-            pad_b = max(0, S - sub_img.shape[0])
-            pad_r = max(0, S - sub_img.shape[1])
-            padded_img = cv2.copyMakeBorder(sub_img, 0, pad_b, 0, pad_r, cv2.BORDER_REFLECT_101)
+            pad_b = max(0, S - (y2 - y1))
+            pad_r = max(0, S - (x2 - x1))
             padded_mask = cv2.copyMakeBorder(sub_mask, 0, pad_b, 0, pad_r, cv2.BORDER_CONSTANT, value=0)
 
         yield {
             "x1": x1, "y1": y1, "x2": x2, "y2": y2, "S": S,
-            "sub_img": sub_img, "sub_mask": sub_mask,
-            "padded_img": padded_img, "padded_mask": padded_mask,
+            "pad_b": pad_b, "pad_r": pad_r,
+            "sub_mask": sub_mask, "padded_mask": padded_mask,
         }
+
+
+def _iter_cluster_crops(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False):
+    """Yield standardized square cluster crop descriptors shared by server & browser LaMa."""
+    img_h, img_w = img_bgr.shape[:2]
+    for box in _iter_cluster_boxes(img_h, img_w, mask, enhanced=enhanced):
+        sub_img = img_bgr[box["y1"]:box["y2"], box["x1"]:box["x2"]]
+        if box["pad_b"] > 0 or box["pad_r"] > 0:
+            padded_img = cv2.copyMakeBorder(sub_img, 0, box["pad_b"], 0, box["pad_r"], cv2.BORDER_REFLECT_101)
+        else:
+            padded_img = sub_img
+        box["sub_img"] = sub_img
+        box["padded_img"] = padded_img
+        yield box
 
 
 def _apply_crop_result(result_img: np.ndarray, crop: dict, inpainted_full: np.ndarray, enhanced: bool = False):
@@ -195,6 +206,39 @@ def _decode_png_b64(data_str: str) -> np.ndarray:
     if img is None:
         raise RuntimeError("Failed to decode PNG patch")
     return img
+
+
+def extract_mask_clusters_for_client(mask_small: np.ndarray, orig_w: int, orig_h: int, enhanced: bool = False) -> list:
+    """Upscale detected mask to original dimensions and return cluster coordinates & masks for browser compositing."""
+    if not np.any(mask_small > 0):
+        return []
+    sh, sw = mask_small.shape[:2]
+    if sw != orig_w or sh != orig_h:
+        up = cv2.resize(mask_small, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
+        mask_full = ((up > 64).astype(np.uint8) * 255)
+        k_safe = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mask_full = cv2.dilate(mask_full, k_safe)
+    else:
+        mask_full = (mask_small > 0).astype(np.uint8) * 255
+
+    clusters = []
+    for box in _iter_cluster_boxes(orig_h, orig_w, mask_full, enhanced=enhanced):
+        p_mask = box["padded_mask"]
+        ph, pw = p_mask.shape[:2]
+        if ph != 512 or pw != 512:
+            p_mask_512 = cv2.resize((p_mask > 0).astype(np.uint8) * 255, (512, 512), interpolation=cv2.INTER_NEAREST)
+        else:
+            p_mask_512 = (p_mask > 0).astype(np.uint8) * 255
+        clusters.append({
+            "x1": box["x1"],
+            "y1": box["y1"],
+            "x2": box["x2"],
+            "y2": box["y2"],
+            "S": box["S"],
+            "mask512B64": _encode_png_b64(p_mask_512),
+            "subMaskB64": _encode_png_b64(box["sub_mask"]),
+        })
+    return clusters
 
 
 def extract_lama_patches_b64(img_bgr: np.ndarray, mask: np.ndarray, enhanced: bool = False) -> list:
