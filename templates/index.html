@@ -366,6 +366,8 @@
         id: item.id,
         filename: item.filename,
         localUrl: localUrl,
+        rawFile: null,
+        isUploaded: true,
         originalUrl: item.originalUrl,
         previewUrl: item.previewUrl || item.originalUrl,
         thumbUrl: item.thumbUrl || item.originalUrl,
@@ -409,12 +411,56 @@
 
     const cancelledUploadIds = new Set();
 
+    async function ensureUploaded(img, onStatus) {
+      if (img.isUploaded) return;
+      if (!img.rawFile) throw new Error('File no longer available; please re-add it.');
+      if (img._uploadPromise) return img._uploadPromise;
+
+      img._uploadPromise = (async () => {
+        if (onStatus) onStatus('Uploading photo...');
+        const formData = new FormData();
+        formData.append('files', img.rawFile);
+        formData.append('ids', img.id);
+
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'X-Session-ID': sessionId },
+          body: formData
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok || !data.uploaded || data.uploaded.length === 0) {
+          throw new Error(data.error || `Upload failed (${res.status})`);
+        }
+
+        const serverItem = data.uploaded[0];
+        img.id = serverItem.id;
+        img.filename = serverItem.filename;
+        img.originalUrl = serverItem.originalUrl;
+        img.previewUrl = serverItem.previewUrl || serverItem.originalUrl;
+        img.thumbUrl = serverItem.thumbUrl || serverItem.originalUrl;
+        img.width = serverItem.width || 0;
+        img.height = serverItem.height || 0;
+        img.size = serverItem.size || img.size;
+        img.isUploaded = true;
+        img.rawFile = null;
+      })();
+
+      try {
+        await img._uploadPromise;
+      } finally {
+        img._uploadPromise = null;
+      }
+    }
+
     async function uploadFiles(fileList) {
       const files = Array.from(fileList);
       const total = files.length;
       if (total === 0) return;
 
-      // 1. Render ALL photos in the grid immediately (< 0.2s) using instant local ObjectURLs
+      // Live web (!isLocalHost): add all photos instantly (0s!) and upload on-demand when cleaning,
+      // so dropping 200+ photos (~1.8GB) never stalls the user waiting for upfront uploads.
+      const deferUpload = !isLocalHost;
+
       const queue = files.map((file) => {
         const id = generateUuid();
         const localUrl = URL.createObjectURL(file);
@@ -422,13 +468,15 @@
           id,
           filename: file.name,
           localUrl,
+          rawFile: deferUpload ? file : null,
+          isUploaded: false,
           originalUrl: localUrl,
           previewUrl: localUrl,
           thumbUrl: localUrl,
           cleanedUrl: null,
           cleanedPreviewUrl: null,
           cleanedThumbUrl: null,
-          status: 'uploading',
+          status: deferUpload ? 'pending' : 'uploading',
           size: file.size,
           width: 0,
           height: 0
@@ -439,15 +487,16 @@
       });
       updateStats();
       if (USE_CLIENT_LAMA) warmUpLamaWorker();
+      if (deferUpload) return;
 
       let uploadedCount = 0;
       let nextIdx = 0;
       const failedNames = [];
-      const UPLOAD_CONCURRENCY = Math.min(total, isLocalHost ? 6 : 4);
+      const UPLOAD_CONCURRENCY = Math.min(total, 6);
 
       dropzone.classList.add('border-indigo-500/60');
       uploadSubtext.className = 'text-xs text-indigo-400 font-medium mt-1 flex items-center justify-center gap-1.5';
-      uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Syncing 0 / ${total} photos in parallel...`;
+      uploadSubtext.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> Syncing 0 / ${total} photos...`;
 
       async function uploadWorker() {
         while (nextIdx < queue.length) {
@@ -458,37 +507,15 @@
           }
 
           try {
-            const formData = new FormData();
-            formData.append('files', file);
-            formData.append('ids', imgObj.id);
-
-            const res = await fetch('/api/upload', {
-              method: 'POST',
-              headers: { 'X-Session-ID': sessionId },
-              body: formData
-            });
-            const data = await parseJsonSafe(res);
-
-            if (!res.ok || !data.uploaded || data.uploaded.length === 0) {
-              throw new Error(data.error || `HTTP ${res.status}`);
-            }
-
-            const serverItem = data.uploaded[0];
+            imgObj.rawFile = file;
+            await ensureUploaded(imgObj);
             if (cancelledUploadIds.has(imgObj.id)) {
               cancelledUploadIds.delete(imgObj.id);
-              fetch('/api/item/' + encodeURIComponent(serverItem.id), {
+              fetch('/api/item/' + encodeURIComponent(imgObj.id), {
                 method: 'DELETE',
                 headers: { 'X-Session-ID': sessionId }
               }).catch(() => {});
             } else {
-              imgObj.id = serverItem.id;
-              imgObj.filename = serverItem.filename;
-              imgObj.originalUrl = serverItem.originalUrl;
-              imgObj.previewUrl = serverItem.previewUrl || serverItem.originalUrl;
-              imgObj.thumbUrl = serverItem.thumbUrl || serverItem.originalUrl;
-              imgObj.width = serverItem.width || 0;
-              imgObj.height = serverItem.height || 0;
-              imgObj.size = serverItem.size || imgObj.size;
               imgObj.status = 'pending';
               updateSingleCard(imgObj);
             }
@@ -819,12 +846,14 @@
     }
 
     function warmUpLamaWorker() {
-      if (!USE_CLIENT_LAMA || lamaWorkerReadyPromise) return;
-      const runWarm = () => {
-        ensureLamaWorkerReady(null).catch(() => {});
-      };
-      if ('requestIdleCallback' in window) requestIdleCallback(runWarm, { timeout: 1500 });
-      else setTimeout(runWarm, 400);
+      if (!USE_CLIENT_LAMA || lamaWorkerReadyPromise || !('caches' in window)) return;
+      // Only pre-warm in background if model is already cached locally (avoid competing with uploads)
+      caches.open('lama-model-v1')
+        .then(cache => cache.match('/api/model'))
+        .then(cached => {
+          if (cached) ensureLamaWorkerReady(null).catch(() => {});
+        })
+        .catch(() => {});
     }
 
     function loadB64To512Data(b64) {
@@ -886,7 +915,9 @@
       return canvas.toDataURL('image/png');
     }
 
-    async function preparePatchesOnServer(img, retry) {
+    async function preparePatchesOnServer(img, retry, onStatus) {
+      await ensureUploaded(img, onStatus);
+      if (onStatus) onStatus('Detecting watermark...');
       const prepRes = await fetch('/api/prepare-patches', {
         method: 'POST',
         headers: {
@@ -918,9 +949,10 @@
     }
 
     async function executeEraseRequest(img, retry, onStatus) {
+      await ensureUploaded(img, onStatus);
       if (USE_CLIENT_LAMA) {
         try {
-          const prep = await preparePatchesOnServer(img, retry);
+          const prep = await preparePatchesOnServer(img, retry, onStatus);
           if (!prep.ok) return prep;
           return await runPreparedThroughClientLama(img, prep.data, retry, onStatus);
         } catch (clientErr) {
@@ -1009,16 +1041,18 @@
           updateSingleCard(img);
 
           try {
-            const prep = prefetchedPrep || await preparePatchesOnServer(img, false);
+            const prep = prefetchedPrep || await preparePatchesOnServer(img, false, (msg) => {
+              progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
+            });
             prefetchedPrep = null;
             if (!prep.ok) {
               img.status = 'pending';
               lastError = prep.data.error || `HTTP ${prep.status}`;
               if (prep.status === 404) abortBatch = true;
             } else {
-              // Start preparing next image while worker processes current image
+              // Start uploading + preparing next image while worker processes current image
               const nextImg = (i + 1 < total && !abortBatch) ? pendingList[i + 1] : null;
-              const nextPrepPromise = nextImg ? preparePatchesOnServer(nextImg, false).catch(() => null) : null;
+              const nextPrepPromise = nextImg ? preparePatchesOnServer(nextImg, false, null).catch(() => null) : null;
 
               let result;
               try {
@@ -1123,12 +1157,13 @@
     // Remove single image (also deletes from uploads/cleaned on server)
     async function removeImage(id) {
       const idx = images.findIndex(i => i.id === id);
-      const wasUploading = idx !== -1 && images[idx].status === 'uploading';
+      const removed = idx !== -1 ? images[idx] : null;
+      const wasUploading = removed && removed.status === 'uploading';
       if (wasUploading) {
         cancelledUploadIds.add(id);
       }
-      if (idx !== -1 && images[idx].localUrl) {
-        URL.revokeObjectURL(images[idx].localUrl);
+      if (removed && removed.localUrl) {
+        URL.revokeObjectURL(removed.localUrl);
       }
       images = images.filter(i => i.id !== id);
       updateUI();
@@ -1143,7 +1178,7 @@
           updateModalMeta();
         }
       }
-      if (wasUploading) return;
+      if (wasUploading || (removed && !removed.isUploaded)) return;
       try {
         await fetch('/api/item/' + encodeURIComponent(id), {
           method: 'DELETE',

@@ -23,4 +23,4 @@ RUN mkdir -p uploads cleaned thumbs && chown -R user:user /app
 USER user
 EXPOSE 7860
 
-CMD ["sh", "-c", "gunicorn --workers 1 --threads 2 --timeout 180 --bind 0.0.0.0:${PORT} app:app"]
+CMD ["sh", "-c", "gunicorn --workers 1 --threads 8 --timeout 180 --bind 0.0.0.0:${PORT} app:app"]
