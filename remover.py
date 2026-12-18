@@ -94,10 +94,43 @@ def detect_ai_badge_mask(img, enhanced=False):
     return mask
 
 
+def _find_sparkle_matches(roi_gray, scales, thresh):
+    """Find all non-overlapping 4-pointed sparkle matches in roi_gray above thresh."""
+    candidates = []
+    rh, rw = roi_gray.shape[:2]
+    for es in scales:
+        if es < 16 or es >= rh or es >= rw:
+            continue
+        ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
+        res = cv2.matchTemplate(roi_gray, ts, cv2.TM_CCOEFF_NORMED)
+        # 2D local maxima via dilation
+        nms_k = max(3, (es // 2) | 1)
+        local_max = cv2.dilate(res, np.ones((nms_k, nms_k), np.uint8))
+        peaks = np.argwhere((res >= thresh) & (res == local_max))
+        for py, px in peaks:
+            candidates.append((float(res[py, px]), int(px), int(py), int(es)))
+
+    # Greedy Non-Maximum Suppression across scales
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    kept = []
+    for score, x, y, s in candidates:
+        cx, cy = x + s * 0.5, y + s * 0.5
+        overlap = False
+        for _, kx, ky, ks in kept:
+            kcx, kcy = kx + ks * 0.5, ky + ks * 0.5
+            if abs(cx - kcx) < max(s, ks) * 0.6 and abs(cy - kcy) < max(s, ks) * 0.6:
+                overlap = True
+                break
+        if not overlap:
+            kept.append((score, x, y, s))
+    return kept
+
+
 def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
     """
-    Generate tight pixel-accurate mask for the 4-pointed Gemini/Imagen sparkle watermark (✦).
-    Checks both the standard Imagen position (0.833w, 0.833h) and extreme bottom-right edge.
+    Generate tight pixel-accurate mask for all 4-pointed Gemini/Imagen sparkle watermarks (✦).
+    Smartly detects multiple logos across the bottom-right quadrant and full image using
+    multi-scale template matching with Non-Maximum Suppression.
     """
     h, w = shape[:2]
     base_dim = min(h, w)
@@ -110,59 +143,56 @@ def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz))
     star_tight = cv2.dilate(star_bin, k)
 
-    cx = w - int(w * 0.16724)
-    cy = h - int(h * 0.16700)
-
     mask = np.zeros((h, w), dtype=np.uint8)
 
-    # Verify if the star is actually present when AI badge was found (avoid erasing clean areas)
-    place_primary = True
-    if img is not None and has_ai_badge:
-        pad = 24
-        y0, y1_r = max(0, cy - star_dim // 2 - pad), min(h, cy + star_dim // 2 + pad)
-        x0, x1_r = max(0, cx - star_dim // 2 - pad), min(w, cx + star_dim // 2 + pad)
-        roi_g = cv2.cvtColor(img[y0:y1_r, x0:x1_r], cv2.COLOR_BGR2GRAY).astype(np.float32)
-        if roi_g.shape[0] >= star_dim and roi_g.shape[1] >= star_dim:
-            res = cv2.matchTemplate(roi_g, star.astype(np.float32), cv2.TM_CCOEFF_NORMED)
-            _, score, _, _ = cv2.minMaxLoc(res)
-            place_primary = score >= (0.38 if enhanced else 0.50)
-
-    if place_primary:
+    if img is None:
+        cx = w - int(w * 0.16724)
+        cy = h - int(h * 0.16700)
         x1 = cx - star_tight.shape[1] // 2
         y1 = cy - star_tight.shape[0] // 2
         x2 = x1 + star_tight.shape[1]
         y2 = y1 + star_tight.shape[0]
-
-        sx1 = max(0, -x1)
-        sy1 = max(0, -y1)
+        sx1, sy1 = max(0, -x1), max(0, -y1)
         sx2 = star_tight.shape[1] - max(0, x2 - w)
         sy2 = star_tight.shape[0] - max(0, y2 - h)
-
         x1, y1 = max(0, x1), max(0, y1)
         x2, y2 = min(w, x2), min(h, y2)
         mask[y1:y2, x1:x2] = star_tight[sy1:sy2, sx1:sx2]
+        return mask
 
-    # Also check extreme bottom-right edge for standard Gemini corner star
-    if img is not None:
-        edge_frac = 0.84 if enhanced else 0.88
-        ex, ey = int(w * edge_frac), int(h * edge_frac)
-        roi_e = cv2.cvtColor(img[ey:, ex:], cv2.COLOR_BGR2GRAY).astype(np.float32)
-        fracs = (0.030, 0.035, 0.048, 0.062, 0.075) if enhanced else (0.035, 0.048, 0.062)
-        edge_thresh = 0.48 if enhanced else 0.62
-        for frac in fracs:
-            es = max(16, int(base_dim * frac))
-            if es >= roi_e.shape[0] or es >= roi_e.shape[1]:
-                continue
-            ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
-            res = cv2.matchTemplate(roi_e, ts, cv2.TM_CCOEFF_NORMED)
-            _, mv, _, ml = cv2.minMaxLoc(res)
-            if mv >= edge_thresh:
-                _, sb = cv2.threshold(ts.astype(np.uint8), 127, 255, cv2.THRESH_BINARY)
-                sb = cv2.dilate(sb, k)
-                px1, py1 = ex + ml[0], ey + ml[1]
-                px2, py2 = min(w, px1 + es), min(h, py1 + es)
-                mask[py1:py2, px1:px2] = np.maximum(mask[py1:py2, px1:px2], sb[:py2 - py1, :px2 - px1])
-                break
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    fracs = (0.030, 0.035, 0.048, 0.062, 0.070, 0.082) if enhanced else (0.035, 0.048, 0.062, 0.070)
+    scales = sorted({max(16, int(base_dim * f)) for f in fracs})
+
+    def _paint_matches(matches, ox, oy):
+        for _, mx, my, es in matches:
+            ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA)
+            _, sb = cv2.threshold(ts, 127, 255, cv2.THRESH_BINARY)
+            sb = cv2.dilate(sb, k)
+            px1, py1 = ox + mx, oy + my
+            px2, py2 = min(w, px1 + es), min(h, py1 + es)
+            mask[py1:py2, px1:px2] = np.maximum(mask[py1:py2, px1:px2], sb[:py2 - py1, :px2 - px1])
+
+    # 1. Standard Imagen primary position (0.833w, 0.833h) - often faint white-on-white
+    cx = w - int(w * 0.16724)
+    cy = h - int(h * 0.16700)
+    pad = max(24, int(base_dim * 0.05))
+    px0, py0 = max(0, cx - star_dim // 2 - pad), max(0, cy - star_dim // 2 - pad)
+    px1, py1 = min(w, cx + star_dim // 2 + pad), min(h, cy + star_dim // 2 + pad)
+    prim_thresh = 0.24 if enhanced else 0.30
+    prim_matches = _find_sparkle_matches(gray[py0:py1, px0:px1], [star_dim], prim_thresh)
+    _paint_matches(prim_matches, px0, py0)
+
+    # 2. Bottom-right quadrant (covers corner pos and any extra logos)
+    qx, qy = int(w * 0.72), int(h * 0.72)
+    quad_thresh = 0.48 if enhanced else 0.58
+    quad_matches = _find_sparkle_matches(gray[qy:, qx:], scales, quad_thresh)
+    _paint_matches(quad_matches, qx, qy)
+
+    # 3. Full-image scan with strict threshold to catch any extra logos elsewhere without false positives
+    full_thresh = 0.62 if enhanced else 0.72
+    full_matches = _find_sparkle_matches(gray, scales, full_thresh)
+    _paint_matches(full_matches, 0, 0)
 
     return mask
 
@@ -344,20 +374,19 @@ def _unblend_sparkle_regions(output, bin_mask, enhanced=False):
     star_dim = max(20, int(base_dim * 0.070))
     remaining_mask = bin_mask.copy()
 
-    cx = w - int(w * 0.16724)
-    cy = h - int(h * 0.16700)
-    pad = 12
-    regions = [
-        (
-            max(0, cx - star_dim // 2 - pad),
-            max(0, cy - star_dim // 2 - pad),
-            min(w, cx + star_dim // 2 + pad),
-            min(h, cy + star_dim // 2 + pad),
-            (0.86, 1.04),
-            0.28,
-        ),
-        (int(w * 0.84), int(h * 0.84), w, h, (0.42, 0.92), 0.42),
-    ]
+    pad = 16
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(bin_mask)
+    regions = []
+    for i in range(1, num_labels):
+        bx, by, bw, bh, _ = stats[i]
+        regions.append((
+            max(0, bx - pad),
+            max(0, by - pad),
+            min(w, bx + bw + pad),
+            min(h, by + bh + pad),
+            (0.38, 1.15),
+            0.30,
+        ))
 
     for x0, y0, x1, y1, (smin, smax), min_mv in regions:
         if x1 - x0 < 24 or y1 - y0 < 24:
