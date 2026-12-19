@@ -2005,10 +2005,6 @@
           <p class="text-xs text-zinc-400">Combine 2 jewellery photos with AI tone matching, watermark removal, and studio layouts.</p>
         </div>
         <div class="flex items-center gap-3">
-          <button type="button" onclick="saveCollabSettings()"
-            class="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 text-sm font-medium transition">
-            Save Settings
-          </button>
           <button id="collabGenerateBtn" onclick="generateCollab()"
             class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition flex items-center gap-2">
             <span>Generate Collab</span>
@@ -2029,7 +2025,7 @@
               <button id="collabRemoveA" type="button" onclick="removeCollabSlot(event,'A')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 1</span>
               <input id="collabFileA" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('A', this)">
-              <img id="collabThumbA" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
+              <img id="collabThumbA" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintA" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
             <label id="collabSlotB" for="collabFileB" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileB').click();}" draggable="true" ondragstart="onSlotDragStart(event,'B')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'B')"
@@ -2037,7 +2033,7 @@
               <button id="collabRemoveB" type="button" onclick="removeCollabSlot(event,'B')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 2</span>
               <input id="collabFileB" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('B', this)">
-              <img id="collabThumbB" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
+              <img id="collabThumbB" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintB" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
             <label id="collabSlotC" for="collabFileC" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileC').click();}" draggable="true" ondragstart="onSlotDragStart(event,'C')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'C')"
@@ -2045,7 +2041,7 @@
               <button id="collabRemoveC" type="button" onclick="removeCollabSlot(event,'C')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 3</span>
               <input id="collabFileC" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('C', this)">
-              <img id="collabThumbC" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
+              <img id="collabThumbC" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintC" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
             <label id="collabSlotD" for="collabFileD" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileD').click();}" draggable="true" ondragstart="onSlotDragStart(event,'D')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'D')"
@@ -2053,7 +2049,7 @@
               <button id="collabRemoveD" type="button" onclick="removeCollabSlot(event,'D')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 4</span>
               <input id="collabFileD" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('D', this)">
-              <img id="collabThumbD" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
+              <img id="collabThumbD" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintD" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
           </div>
@@ -2125,6 +2121,10 @@
               <input id="collabRemoveWm" type="checkbox" checked class="rounded border-zinc-700 bg-zinc-900 text-indigo-600">
               <span>Auto-Remove Watermarks & Logos (Full HD)</span>
             </label>
+            <button type="button" onclick="saveCollabSettings()"
+              class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">
+              Save Settings
+            </button>
           </div>
           <p id="collabStatus" class="text-xs text-zinc-400"></p>
         </div>
@@ -2317,13 +2317,16 @@
       ['A', 'B', 'C', 'D'].forEach((s) => {
         const imgEl = document.getElementById('collabThumb' + s);
         const hintEl = document.getElementById('collabHint' + s);
+        const rmEl = document.getElementById('collabRemove' + s);
         if (_collabImgs[s]) {
           imgEl.src = _collabImgs[s].src;
           imgEl.classList.remove('hidden');
           hintEl.classList.add('hidden');
+          if (rmEl) rmEl.classList.remove('hidden');
         } else {
           imgEl.classList.add('hidden');
           hintEl.classList.remove('hidden');
+          if (rmEl) rmEl.classList.add('hidden');
         }
       });
       _draggedSlotSource = null;

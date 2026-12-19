@@ -682,7 +682,7 @@ def api_collab():
                 continue
             m = full_watermark_and_logo_mask(im, enhanced=False)
             if np.any(m > 0):
-                imgs[idx] = inpaint(im, m, method=INPAINT_METHOD, enhanced=False)
+                imgs[idx] = inpaint(im, m, method="ns", enhanced=False)
 
     img_a, img_b, img_c, img_d = imgs
     (zoom_a, pan_x_a, pan_y_a), (zoom_b, pan_x_b, pan_y_b), (zoom_c, pan_x_c, pan_y_c), (zoom_d, pan_x_d, pan_y_d) = transforms
