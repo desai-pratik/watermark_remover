@@ -211,7 +211,12 @@ def healthz():
 
 @app.route("/")
 def index():
-    return render_template("index.html", use_client_lama=(INPAINT_METHOD != "lama"))
+    return render_template("index.html", use_client_lama=(INPAINT_METHOD != "lama"), initial_tab="remover")
+
+
+@app.route("/collab")
+def collab_page():
+    return render_template("index.html", use_client_lama=(INPAINT_METHOD != "lama"), initial_tab="collab")
 
 
 @app.route("/api/model")

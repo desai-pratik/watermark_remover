@@ -106,14 +106,14 @@
       </div>
       <div class="flex items-center space-x-3">
         <div class="inline-flex rounded-lg bg-zinc-800/80 p-1 border border-zinc-700/60">
-          <button id="tabRemoverBtn" onclick="switchStudioTab('remover')"
+          <a id="tabRemoverBtn" href="/"
             class="px-3 py-1 rounded-md text-xs font-medium bg-indigo-600 text-white transition">
             Watermark Remover
-          </button>
-          <button id="tabCollabBtn" onclick="switchStudioTab('collab')"
+          </a>
+          <a id="tabCollabBtn" href="/collab"
             class="px-3 py-1 rounded-md text-xs font-medium text-zinc-300 hover:text-white transition">
             2-Image AI Collab
-          </button>
+          </a>
         </div>
         <span
           class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-800/50">
@@ -2162,6 +2162,10 @@
         btnC.classList.remove('bg-indigo-600', 'text-white');
         btnC.classList.add('text-zinc-300');
       }
+    }
+
+    if (window.location.pathname === '/collab') {
+      switchStudioTab('collab');
     }
 
     const _collabFiles = { A: null, B: null, C: null, D: null };
