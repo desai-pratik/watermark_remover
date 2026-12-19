@@ -668,7 +668,6 @@ def api_collab():
 
     layout = request.form.get("layout", "side_by_side")
     aspect = request.form.get("aspect", "1:1")
-    remove_wm = request.form.get("remove_watermarks", "true").lower() == "true"
     gap = max(0, min(60, int(request.form.get("gap", "16") or 16)))
     bg_bgr = _hex_to_bgr(request.form.get("bg_color", "#f5f0e8"))
     is_preview = request.form.get("preview", "false").lower() == "true"
@@ -680,19 +679,6 @@ def api_collab():
             float(request.form.get(f"pan_x_{s}", "0") or 0),
             float(request.form.get(f"pan_y_{s}", "0") or 0),
         ))
-
-    if remove_wm and not is_preview:
-        for idx, im in enumerate(imgs):
-            if im is None:
-                continue
-            ih, iw = im.shape[:2]
-            if max(ih, iw) > 1280:
-                sc = 1280.0 / max(ih, iw)
-                im = cv2.resize(im, (int(round(iw * sc)), int(round(ih * sc))), interpolation=cv2.INTER_AREA)
-            m = full_watermark_and_logo_mask(im, enhanced=False)
-            if np.any(m > 0):
-                im = inpaint(im, m, method="ns", enhanced=False)
-            imgs[idx] = im
 
     img_a, img_b, img_c, img_d = imgs
     (zoom_a, pan_x_a, pan_y_a), (zoom_b, pan_x_b, pan_y_b), (zoom_c, pan_x_c, pan_y_c), (zoom_d, pan_x_d, pan_y_d) = transforms

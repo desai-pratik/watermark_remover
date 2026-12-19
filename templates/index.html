@@ -2107,10 +2107,6 @@
               </div>
             </div>
 
-            <label class="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-              <input id="collabRemoveWm" type="checkbox" checked class="rounded border-zinc-700 bg-zinc-900 text-indigo-600">
-              <span>Auto-Remove Watermarks & Logos (Full HD)</span>
-            </label>
             <button type="button" onclick="saveCollabSettings()"
               class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">
               Save Settings
@@ -2188,7 +2184,6 @@
         aspect: document.getElementById('collabAspect').value,
         bgColor: document.getElementById('collabBgColor').value,
         gap: document.getElementById('collabGap').value,
-        removeWm: document.getElementById('collabRemoveWm').checked,
         text: document.getElementById('collabText').value,
         textSize: document.getElementById('collabTextSize').value,
         textColor: document.getElementById('collabTextColor').value,
@@ -2214,7 +2209,6 @@
           document.getElementById('collabGap').value = s.gap;
           document.getElementById('collabGapVal').textContent = s.gap;
         }
-        if (s.removeWm !== undefined) document.getElementById('collabRemoveWm').checked = s.removeWm;
         if (s.text !== undefined) document.getElementById('collabText').value = s.text;
         if (s.textSize !== undefined) {
           document.getElementById('collabTextSize').value = s.textSize;
@@ -2616,7 +2610,6 @@
         fd.append('aspect', document.getElementById('collabAspect').value);
         fd.append('gap', document.getElementById('collabGap').value);
         fd.append('bg_color', document.getElementById('collabBgColor').value);
-        fd.append('remove_watermarks', document.getElementById('collabRemoveWm').checked);
         fd.append('text', document.getElementById('collabText').value || '');
         fd.append('text_x', _collabTextPos.x);
         fd.append('text_y', _collabTextPos.y);
