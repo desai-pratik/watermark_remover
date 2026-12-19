@@ -2540,6 +2540,13 @@
         renderCollabCanvas();
       }, { passive: false });
 
+      canvas.addEventListener('click', (e) => {
+        const slot = _getCollabHitSlot(e.clientX, e.clientY);
+        if (!_collabImgs[slot]) {
+          document.getElementById('collabFile' + slot).click();
+        }
+      });
+
       canvas.addEventListener('mousedown', (e) => {
         const rect = canvas.getBoundingClientRect();
         const cx = ((e.clientX - rect.left) / rect.width) * 100;
