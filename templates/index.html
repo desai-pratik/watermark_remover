@@ -2002,17 +2002,7 @@
       <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div>
           <h2 class="text-xl font-bold text-white">2-Image AI Collab Editor</h2>
-          <p class="text-xs text-zinc-400">Combine 2 jewellery photos with AI tone matching, watermark removal, and studio layouts.</p>
-        </div>
-        <div class="flex items-center gap-3">
-          <button id="collabGenerateBtn" onclick="generateCollab()"
-            class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition flex items-center gap-2">
-            <span>Generate Collab</span>
-          </button>
-          <a id="collabDownloadBtn" href="#" download="jewellery_collab.jpg"
-            class="hidden px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition">
-            Download JPG
-          </a>
+          <p class="text-xs text-zinc-400">Combine jewellery photos with live zoom/drag, text overlay, and watermark removal.</p>
         </div>
       </div>
 
@@ -2130,15 +2120,20 @@
         </div>
 
         <!-- Right: Interactive Live Canvas Preview -->
-        <div class="lg:col-span-2 bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px]">
-          <canvas id="collabCanvas" class="hidden max-w-full max-h-[540px] rounded-lg shadow-2xl cursor-grab active:cursor-grabbing"></canvas>
-          <img id="collabResultImg" class="hidden max-h-[540px] rounded-lg shadow-2xl object-contain" alt="Collab Preview">
-          <div id="collabEmptyState" class="text-center text-zinc-500 text-sm">
-            Upload 2 jewellery photos to start live editing (mouse wheel to zoom, drag to pan).
+        <div class="lg:col-span-2 flex flex-col gap-3">
+          <div class="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px] flex-1">
+            <canvas id="collabCanvas" class="hidden max-w-full max-h-[540px] rounded-lg shadow-2xl cursor-grab active:cursor-grabbing"></canvas>
+            <div id="collabEmptyState" class="text-center text-zinc-500 text-sm">
+              Upload jewellery photos to start live editing (mouse wheel to zoom, drag to pan).
+            </div>
+            <p id="collabCanvasHint" class="hidden text-[11px] text-zinc-500 mt-2">
+              Hover over any photo: <strong class="text-zinc-300">Scroll</strong> to zoom in/out, <strong class="text-zinc-300">Drag</strong> to move.
+            </p>
           </div>
-          <p id="collabCanvasHint" class="hidden text-[11px] text-zinc-500 mt-2">
-            Hover over Photo 1 or Photo 2: <strong class="text-zinc-300">Scroll</strong> to zoom in/out, <strong class="text-zinc-300">Drag</strong> to move.
-          </p>
+          <button id="collabGenerateBtn" type="button" onclick="generateCollab(false)"
+            class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition shadow-lg shadow-indigo-500/20">
+            Download Collab JPG
+          </button>
         </div>
       </div>
     </div>
@@ -2441,12 +2436,10 @@
       const canvas = document.getElementById('collabCanvas');
       if (!hasAny) {
         canvas.classList.add('hidden');
-        document.getElementById('collabResultImg').classList.add('hidden');
         document.getElementById('collabCanvasHint').classList.add('hidden');
         document.getElementById('collabEmptyState').classList.remove('hidden');
         return;
       }
-      document.getElementById('collabResultImg').classList.add('hidden');
       canvas.classList.remove('hidden');
       document.getElementById('collabEmptyState').classList.add('hidden');
       document.getElementById('collabCanvasHint').classList.remove('hidden');
@@ -2593,7 +2586,11 @@
         return;
       }
       const btn = document.getElementById('collabGenerateBtn');
-      if (!isPreview) btn.disabled = true;
+      const origHtml = btn.innerHTML;
+      if (!isPreview) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="inline-flex items-center justify-center gap-2"><svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg><span>Generating Full HD...</span></span>';
+      }
       status.textContent = isPreview ? 'Updating live preview...' : 'Generating Full HD AI collab...';
       try {
         const fd = new FormData();
@@ -2626,23 +2623,21 @@
         }
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
-        const outImg = document.getElementById('collabResultImg');
-        outImg.src = url;
-        outImg.classList.remove('hidden');
-        document.getElementById('collabCanvas').classList.add('hidden');
-        document.getElementById('collabEmptyState').classList.add('hidden');
-        if (!isPreview) {
-          const dl = document.getElementById('collabDownloadBtn');
-          dl.href = url;
-          dl.classList.remove('hidden');
-          status.textContent = 'Full HD Collab ready!';
-        } else {
-          status.textContent = 'Live preview updated.';
-        }
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'jewellery_collab.jpg';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        status.textContent = 'Collab downloaded!';
       } catch (e) {
         status.textContent = 'Error: ' + e.message;
       } finally {
-        if (!isPreview) btn.disabled = false;
+        if (!isPreview) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
       }
     }
   </script>

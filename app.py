@@ -680,9 +680,14 @@ def api_collab():
         for idx, im in enumerate(imgs):
             if im is None:
                 continue
+            ih, iw = im.shape[:2]
+            if max(ih, iw) > 1280:
+                sc = 1280.0 / max(ih, iw)
+                im = cv2.resize(im, (int(round(iw * sc)), int(round(ih * sc))), interpolation=cv2.INTER_AREA)
             m = full_watermark_and_logo_mask(im, enhanced=False)
             if np.any(m > 0):
-                imgs[idx] = inpaint(im, m, method="ns", enhanced=False)
+                im = inpaint(im, m, method="ns", enhanced=False)
+            imgs[idx] = im
 
     img_a, img_b, img_c, img_d = imgs
     (zoom_a, pan_x_a, pan_y_a), (zoom_b, pan_x_b, pan_y_b), (zoom_c, pan_x_c, pan_y_c), (zoom_d, pan_x_d, pan_y_d) = transforms
