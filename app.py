@@ -603,6 +603,199 @@ def clear_all():
     return jsonify({"success": True})
 
 
+def _match_lab_tone(src, ref, strength=0.65):
+    """Match brightness and color warmth of src to ref using LAB statistics."""
+    src_lab = cv2.cvtColor(src, cv2.COLOR_BGR2LAB).astype(np.float32)
+    ref_lab = cv2.cvtColor(ref, cv2.COLOR_BGR2LAB).astype(np.float32)
+    out_lab = src_lab.copy()
+    for ch in range(3):
+        s_mean, s_std = src_lab[:, :, ch].mean(), max(1e-5, src_lab[:, :, ch].std())
+        r_mean, r_std = ref_lab[:, :, ch].mean(), max(1e-5, ref_lab[:, :, ch].std())
+        transferred = (src_lab[:, :, ch] - s_mean) * (r_std / s_std) + r_mean
+        out_lab[:, :, ch] = src_lab[:, :, ch] * (1.0 - strength) + transferred * strength
+    out_lab = np.clip(out_lab, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(out_lab, cv2.COLOR_LAB2BGR)
+
+
+def _fit_cover(img, tw, th, zoom=1.0, pan_x=0.0, pan_y=0.0):
+    """Resize and center-crop img to exactly (tw, th) with zoom (>=1.0) and pan (-100..100)."""
+    ih, iw = img.shape[:2]
+    zoom = max(1.0, min(3.0, float(zoom)))
+    scale = max(tw / iw, th / ih) * zoom
+    nw, nh = max(tw, int(round(iw * scale))), max(th, int(round(ih * scale)))
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LANCZOS4 if scale > 1 else cv2.INTER_AREA)
+    max_x = max(0, nw - tw)
+    max_y = max(0, nh - th)
+    x0 = int(round(max_x * (0.5 + max(-1.0, min(1.0, float(pan_x) / 100.0)) * 0.5)))
+    y0 = int(round(max_y * (0.5 + max(-1.0, min(1.0, float(pan_y) / 100.0)) * 0.5)))
+    x0 = max(0, min(max_x, x0))
+    y0 = max(0, min(max_y, y0))
+    return resized[y0:y0 + th, x0:x0 + tw]
+
+
+def _hex_to_bgr(hex_str, default=(245, 240, 232)):
+    s = (hex_str or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+            return (b, g, r)
+        except ValueError:
+            pass
+    return default
+
+
+@app.route("/api/collab", methods=["POST"])
+def api_collab():
+    """AI 2-Image Collab Editor for jewellery photos."""
+    f_a = request.files.get("image_a")
+    f_b = request.files.get("image_b")
+    f_c = request.files.get("image_c")
+    f_d = request.files.get("image_d")
+    if not f_a and not f_b and not f_c and not f_d:
+        return jsonify({"error": "At least one image is required"}), 400
+
+    def _decode(f):
+        if not f:
+            return None
+        return cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
+
+    imgs = [_decode(f_a), _decode(f_b), _decode(f_c), _decode(f_d)]
+
+    layout = request.form.get("layout", "side_by_side")
+    aspect = request.form.get("aspect", "1:1")
+    remove_wm = request.form.get("remove_watermarks", "true").lower() == "true"
+    gap = max(0, min(60, int(request.form.get("gap", "16") or 16)))
+    bg_bgr = _hex_to_bgr(request.form.get("bg_color", "#f5f0e8"))
+    is_preview = request.form.get("preview", "false").lower() == "true"
+
+    transforms = []
+    for s in ("a", "b", "c", "d"):
+        transforms.append((
+            float(request.form.get(f"zoom_{s}", "1.0") or 1.0),
+            float(request.form.get(f"pan_x_{s}", "0") or 0),
+            float(request.form.get(f"pan_y_{s}", "0") or 0),
+        ))
+
+    if remove_wm and not is_preview:
+        for idx, im in enumerate(imgs):
+            if im is None:
+                continue
+            m = full_watermark_and_logo_mask(im, enhanced=False)
+            if np.any(m > 0):
+                imgs[idx] = inpaint(im, m, method=INPAINT_METHOD, enhanced=False)
+
+    img_a, img_b, img_c, img_d = imgs
+    (zoom_a, pan_x_a, pan_y_a), (zoom_b, pan_x_b, pan_y_b), (zoom_c, pan_x_c, pan_y_c), (zoom_d, pan_x_d, pan_y_d) = transforms
+
+    aspect_sizes = {
+        "1:1": (1200, 1200),
+        "4:5": (1080, 1350),
+        "16:9": (1600, 900),
+    }
+    cw, ch = aspect_sizes.get(aspect, (1200, 1200))
+    if is_preview:
+        scale_p = 640.0 / max(cw, ch)
+        cw, ch = max(100, int(round(cw * scale_p))), max(100, int(round(ch * scale_p)))
+        gap = max(0, int(round(gap * scale_p)))
+    canvas = np.full((ch, cw, 3), bg_bgr, dtype=np.uint8)
+
+    def _place(im, x, y, w, h, z, px, py):
+        if im is not None and w > 0 and h > 0:
+            canvas[y:y + h, x:x + w] = _fit_cover(im, w, h, z, px, py)
+
+    if layout == "side_by_side":
+        half_w = (cw - gap * 3) // 2
+        inner_h = ch - gap * 2
+        _place(img_a, gap, gap, half_w, inner_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap * 2 + half_w, gap, half_w, inner_h, zoom_b, pan_x_b, pan_y_b)
+    elif layout == "top_bottom":
+        inner_w = cw - gap * 2
+        half_h = (ch - gap * 3) // 2
+        _place(img_a, gap, gap, inner_w, half_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap, gap * 2 + half_h, inner_w, half_h, zoom_b, pan_x_b, pan_y_b)
+    elif layout == "grid_3":
+        half_w = (cw - gap * 3) // 2
+        inner_h = ch - gap * 2
+        half_h = (ch - gap * 3) // 2
+        _place(img_a, gap, gap, half_w, inner_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap * 2 + half_w, gap, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
+        _place(img_c, gap * 2 + half_w, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
+    elif layout == "grid_3_top":
+        inner_w = cw - gap * 2
+        half_w = (cw - gap * 3) // 2
+        half_h = (ch - gap * 3) // 2
+        _place(img_a, gap, gap, inner_w, half_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap, gap * 2 + half_h, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
+        _place(img_c, gap * 2 + half_w, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
+    elif layout == "grid_4":
+        half_w = (cw - gap * 3) // 2
+        half_h = (ch - gap * 3) // 2
+        _place(img_a, gap, gap, half_w, half_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap * 2 + half_w, gap, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
+        _place(img_c, gap, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
+        _place(img_d, gap * 2 + half_w, gap * 2 + half_h, half_w, half_h, zoom_d, pan_x_d, pan_y_d)
+    elif layout == "ai_blend":
+        if img_a is not None and img_b is not None:
+            left = _fit_cover(img_a, cw, ch, zoom_a, pan_x_a, pan_y_a).astype(np.float32)
+            right = _fit_cover(img_b, cw, ch, zoom_b, pan_x_b, pan_y_b).astype(np.float32)
+            blend_w = max(40, cw // 5)
+            x_start = (cw - blend_w) // 2
+            alpha = np.zeros((1, cw, 1), dtype=np.float32)
+            alpha[:, x_start + blend_w:, :] = 1.0
+            alpha[:, x_start:x_start + blend_w, :] = np.linspace(0.0, 1.0, blend_w, dtype=np.float32).reshape(1, blend_w, 1)
+            canvas = np.clip(left * (1.0 - alpha) + right * alpha, 0, 255).astype(np.uint8)
+        elif img_a is not None:
+            canvas = _fit_cover(img_a, cw, ch, zoom_a, pan_x_a, pan_y_a)
+    elif layout == "pip":
+        if img_a is not None:
+            canvas = _fit_cover(img_a, cw, ch, zoom_a, pan_x_a, pan_y_a)
+        if img_b is not None:
+            pw, ph = int(cw * 0.36), int(ch * 0.36)
+            margin = max(12, gap + 8)
+            px, py = cw - pw - margin, ch - ph - margin
+            border = 4 if is_preview else 6
+            cv2.rectangle(canvas, (px - border, py - border), (px + pw + border, py + ph + border), bg_bgr, -1)
+            canvas[py:py + ph, px:px + pw] = _fit_cover(img_b, pw, ph, zoom_b, pan_x_b, pan_y_b)
+
+    text_val = (request.form.get("text") or "").strip()
+    if text_val:
+        from PIL import Image, ImageDraw, ImageFont
+        text_x = float(request.form.get("text_x", "50") or 50)
+        text_y = float(request.form.get("text_y", "88") or 88)
+        text_size = max(12, int(float(request.form.get("text_size", "36") or 36) * (cw / 1200.0)))
+        text_color = request.form.get("text_color", "#ffffff") or "#ffffff"
+        text_bold = request.form.get("text_bold", "true").lower() == "true"
+
+        pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+        draw = ImageDraw.Draw(pil_img)
+        font_name = "arialbd.ttf" if text_bold else "arial.ttf"
+        try:
+            font = ImageFont.truetype(font_name, text_size)
+        except Exception:
+            font = ImageFont.load_default()
+        tx = int(cw * (text_x / 100.0))
+        ty = int(ch * (text_y / 100.0))
+        if request.form.get("text_bg_on", "false").lower() == "true":
+            bg_col = request.form.get("text_bg_color", "#000000") or "#000000"
+            bbox = draw.textbbox((tx, ty), text_val, font=font, anchor="mm")
+            pad_x, pad_y = max(12, int(text_size * 0.45)), max(8, int(text_size * 0.25))
+            draw.rounded_rectangle(
+                [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y],
+                radius=max(8, int(text_size * 0.22)),
+                fill=bg_col,
+            )
+        else:
+            off = max(2, text_size // 18)
+            draw.text((tx + off, ty + off), text_val, font=font, fill=(0, 0, 0), anchor="mm")
+        draw.text((tx, ty), text_val, font=font, fill=text_color, anchor="mm")
+        canvas = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+    ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    if not ok:
+        return jsonify({"error": "Failed to encode composite"}), 500
+    return send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg", download_name="jewellery_collab.jpg")
+
+
 def main():
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "5000"))
