@@ -2133,27 +2133,54 @@
                 </button>
               </div>
             </div>
-            <div id="collabSlotsGrid" class="grid grid-cols-2 gap-3">
+            <div class="space-y-3 border-t border-zinc-800/80 pt-3">
               <div>
-                <label class="block text-xs text-zinc-400 mb-1">Aspect Ratio</label>
-                <select id="collabAspect" onchange="scheduleLivePreview()"
-                  class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-200 text-xs">
-                  <option value="1:1">1:1 Square</option>
-                  <option value="4:5">4:5 Portrait</option>
-                  <option value="16:9">16:9 Banner</option>
-                </select>
+                <label class="block text-xs font-medium text-zinc-400 mb-1.5">Aspect Ratio</label>
+                <input type="hidden" id="collabAspect" value="1:1">
+                <div class="grid grid-cols-4 gap-1.5">
+                  <button type="button" data-aspect="1:1" onclick="selectCollabAspect('1:1')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-indigo-500 bg-indigo-600/20 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-5 h-5 rounded-[2px] border-2 border-zinc-200"></div>
+                    <span class="text-[10px] font-semibold text-white">1:1 Square</span>
+                  </button>
+                  <button type="button" data-aspect="4:5" onclick="selectCollabAspect('4:5')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-4 h-5 rounded-[2px] border-2 border-zinc-400"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">4:5 Portrait</span>
+                  </button>
+                  <button type="button" data-aspect="16:9" onclick="selectCollabAspect('16:9')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-7 h-4 rounded-[2px] border-2 border-zinc-400 my-0.5"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">16:9 Banner</span>
+                  </button>
+                  <button type="button" data-aspect="9:16" onclick="selectCollabAspect('9:16')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-3.5 h-5 rounded-[2px] border-2 border-zinc-400"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">9:16 Story</span>
+                  </button>
+                </div>
               </div>
               <div>
-                <label class="block text-xs text-zinc-400 mb-1">Border / Bg Color</label>
-                <input id="collabBgColor" type="color" value="#f5f0e8" oninput="scheduleLivePreview()"
-                  class="w-full h-8 bg-zinc-900 border border-zinc-700 rounded-lg cursor-pointer">
+                <label class="block text-xs font-medium text-zinc-400 mb-1.5">Border / Studio Background</label>
+                <div class="flex items-center gap-2">
+                  <button type="button" onclick="setCollabBgColor('#f5f0e8')" title="Warm Cream" class="w-6 h-6 rounded-full border border-zinc-600 bg-[#f5f0e8] hover:scale-110 transition"></button>
+                  <button type="button" onclick="setCollabBgColor('#ffffff')" title="Pure White" class="w-6 h-6 rounded-full border border-zinc-600 bg-white hover:scale-110 transition"></button>
+                  <button type="button" onclick="setCollabBgColor('#d4af37')" title="Royal Gold" class="w-6 h-6 rounded-full border border-zinc-600 bg-[#d4af37] hover:scale-110 transition"></button>
+                  <button type="button" onclick="setCollabBgColor('#f3e5e5')" title="Soft Blush" class="w-6 h-6 rounded-full border border-zinc-600 bg-[#f3e5e5] hover:scale-110 transition"></button>
+                  <button type="button" onclick="setCollabBgColor('#18181b')" title="Studio Dark" class="w-6 h-6 rounded-full border border-zinc-600 bg-[#18181b] hover:scale-110 transition"></button>
+                  <input id="collabBgColor" type="color" value="#f5f0e8" oninput="scheduleLivePreview()"
+                    class="ml-auto w-10 h-7 bg-zinc-900 border border-zinc-700 rounded-lg cursor-pointer">
+                </div>
               </div>
-            </div>
-            <div>
-              <label class="block text-xs text-zinc-400 mb-1">Gap / Padding: <span id="collabGapVal">16</span>px</label>
-              <input id="collabGap" type="range" min="0" max="48" value="16"
-                oninput="document.getElementById('collabGapVal').textContent=this.value; scheduleLivePreview();"
-                class="w-full">
+              <div>
+                <div class="flex items-center justify-between text-xs mb-1">
+                  <span class="font-medium text-zinc-400">Gap / Padding</span>
+                  <span class="px-2 py-0.5 rounded-md bg-zinc-800 text-indigo-300 font-semibold"><span id="collabGapVal">16</span>px</span>
+                </div>
+                <input id="collabGap" type="range" min="0" max="48" value="16"
+                  oninput="document.getElementById('collabGapVal').textContent=this.value; scheduleLivePreview();"
+                  class="w-full accent-indigo-500 cursor-pointer">
+              </div>
             </div>
 
             <button type="button" onclick="saveCollabSettings()"
@@ -2261,6 +2288,23 @@
     let _collabDragLast = { x: 0, y: 0 };
     let _draggedSlotSource = null;
 
+    function selectCollabAspect(val) {
+      document.getElementById('collabAspect').value = val;
+      document.querySelectorAll('.collab-aspect-btn').forEach((btn) => {
+        const active = btn.dataset.aspect === val;
+        btn.classList.toggle('border-indigo-500', active);
+        btn.classList.toggle('bg-indigo-600/20', active);
+        btn.classList.toggle('border-zinc-700', !active);
+        btn.classList.toggle('bg-zinc-900', !active);
+      });
+      scheduleLivePreview();
+    }
+
+    function setCollabBgColor(hex) {
+      document.getElementById('collabBgColor').value = hex;
+      scheduleLivePreview();
+    }
+
     function selectCollabLayout(val) {
       document.getElementById('collabLayout').value = val;
       document.querySelectorAll('.collab-layout-btn').forEach((btn) => {
@@ -2279,13 +2323,7 @@
         aspect: document.getElementById('collabAspect').value,
         bgColor: document.getElementById('collabBgColor').value,
         gap: document.getElementById('collabGap').value,
-        text: document.getElementById('collabText').value,
-        textSize: document.getElementById('collabTextSize').value,
-        textColor: document.getElementById('collabTextColor').value,
-        textBold: document.getElementById('collabTextBold').checked,
-        textBgOn: document.getElementById('collabTextBgOn').checked,
-        textBgColor: document.getElementById('collabTextBgColor').value,
-        textPos: _collabTextPos,
+        texts: _collabTexts,
       };
       localStorage.setItem('collab_studio_settings', JSON.stringify(settings));
       const status = document.getElementById('collabStatus');
@@ -2298,22 +2336,17 @@
         if (!raw) return;
         const s = JSON.parse(raw);
         if (s.layout) selectCollabLayout(s.layout);
-        if (s.aspect) document.getElementById('collabAspect').value = s.aspect;
+        if (s.aspect) selectCollabAspect(s.aspect);
         if (s.bgColor) document.getElementById('collabBgColor').value = s.bgColor;
         if (s.gap !== undefined) {
           document.getElementById('collabGap').value = s.gap;
           document.getElementById('collabGapVal').textContent = s.gap;
         }
-        if (s.text !== undefined) document.getElementById('collabText').value = s.text;
-        if (s.textSize !== undefined) {
-          document.getElementById('collabTextSize').value = s.textSize;
-          document.getElementById('collabTextSizeVal').textContent = s.textSize;
+        if (Array.isArray(s.texts)) {
+          _collabTexts = s.texts;
+          _selectedTextId = _collabTexts.length ? _collabTexts[0].id : null;
+          syncCanvaTextToolbar();
         }
-        if (s.textColor) document.getElementById('collabTextColor').value = s.textColor;
-        if (s.textBold !== undefined) document.getElementById('collabTextBold').checked = s.textBold;
-        if (s.textBgOn !== undefined) document.getElementById('collabTextBgOn').checked = s.textBgOn;
-        if (s.textBgColor) document.getElementById('collabTextBgColor').value = s.textBgColor;
-        if (s.textPos) _collabTextPos = s.textPos;
         updateCollabSlotVisibility();
       } catch (e) { }
     })();
@@ -2628,7 +2661,7 @@
       document.getElementById('collabCanvasHint').classList.remove('hidden');
 
       const aspect = document.getElementById('collabAspect').value;
-      const sizes = { '1:1': [640, 640], '4:5': [540, 675], '16:9': [800, 450] };
+      const sizes = { '1:1': [640, 640], '4:5': [540, 675], '16:9': [800, 450], '9:16': [450, 800] };
       const [cw, ch] = sizes[aspect] || [640, 640];
       if (canvas.width !== cw || canvas.height !== ch) {
         canvas.width = cw;
