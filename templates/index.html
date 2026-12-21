@@ -224,7 +224,8 @@
           <i data-lucide="images" class="w-5 h-5 text-indigo-400 shrink-0"></i>
           <h3 id="modalTitle" class="font-semibold text-sm text-zinc-200 truncate">Before / After Comparison</h3>
           <span id="modalCounter"
-            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">1 / 1</span>
+            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">1
+            / 1</span>
           <span id="modalStatusBadge" class="shrink-0"></span>
         </div>
         <div class="flex items-center space-x-3 shrink-0">
@@ -279,7 +280,8 @@
       </div>
 
       <!-- Modal Footer -->
-      <div class="px-5 py-3 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
+      <div
+        class="px-5 py-3 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
         <span id="modalLegend" class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-amber-400"></span> Left: Original
           <span class="w-2 h-2 rounded-full bg-emerald-400 ml-3"></span> Right: Cleaned (Watermark Removed)
@@ -295,7 +297,8 @@
           </button>
           <a id="btnDownloadCurrent" href="#" download
             class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium flex items-center gap-1.5 transition">
-            <i data-lucide="download" class="w-3.5 h-3.5"></i> <span id="btnDownloadCurrentLabel">Download Cleaned Image</span>
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> <span id="btnDownloadCurrentLabel">Download Cleaned
+              Image</span>
           </a>
         </div>
       </div>
@@ -524,7 +527,7 @@
               fetch('/api/item/' + encodeURIComponent(imgObj.id), {
                 method: 'DELETE',
                 headers: { 'X-Session-ID': sessionId }
-              }).catch(() => {});
+              }).catch(() => { });
             } else {
               imgObj.status = 'pending';
               updateSingleCard(imgObj);
@@ -796,7 +799,7 @@
             const cache = await caches.open(CLEANED_CACHE_NAME);
             const match = await cache.match('/__cleaned__/' + encodeURIComponent(img.cleanedCacheKey));
             if (match) return await match.blob();
-          } catch (err) {}
+          } catch (err) { }
         }
         if (cleanedFallbackBlobs.has(img.cleanedCacheKey)) {
           return cleanedFallbackBlobs.get(img.cleanedCacheKey);
@@ -816,7 +819,7 @@
         try {
           const cache = await caches.open(CLEANED_CACHE_NAME);
           await cache.delete('/__cleaned__/' + encodeURIComponent(cacheKey));
-        } catch (err) {}
+        } catch (err) { }
       }
     }
 
@@ -964,11 +967,11 @@
               console.warn('Extra WASM worker skipped:', err);
               const idx = lamaPool.indexOf(extraSlot);
               if (idx > 0) lamaPool.splice(idx, 1);
-              try { extraSlot.worker.terminate(); } catch (e) {}
+              try { extraSlot.worker.terminate(); } catch (e) { }
             });
           extraPromises.push(p);
         }
-        Promise.all(extraPromises).then(() => { cachedModelBytes = null; }).catch(() => {});
+        Promise.all(extraPromises).then(() => { cachedModelBytes = null; }).catch(() => { });
         return lamaPool;
       })().catch((err) => {
         lamaPoolInitPromise = null;
@@ -982,9 +985,9 @@
       caches.open('lama-model-v1')
         .then(cache => cache.match('/api/model'))
         .then(cached => {
-          if (cached) ensureLamaWorkerPool(null).catch(() => {});
+          if (cached) ensureLamaWorkerPool(null).catch(() => { });
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     function loadB64ToCanvasData(b64, width, height) {
@@ -1277,7 +1280,7 @@
           }
         };
       } finally {
-        try { origBitmap.close(); } catch (e) {}
+        try { origBitmap.close(); } catch (e) { }
         outCanvas.width = 0;
         outCanvas.height = 0;
       }
@@ -1452,8 +1455,8 @@
             const prep = img.rawFile
               ? { ok: true, localDirect: true }
               : (prefetchedPrep || await preparePatchesOnServer(img, false, (msg) => {
-                  progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
-                }));
+                progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg} (${finishedCount}/${total})`;
+              }));
             prefetchedPrep = null;
             if (!prep.ok) {
               img.status = 'pending';
@@ -2002,7 +2005,8 @@
       <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div>
           <h2 class="text-xl font-bold text-white">Image Collab Editor</h2>
-          <p class="text-xs text-zinc-400">Combine jewellery photos with live zoom/drag, text overlay, and watermark removal.</p>
+          <p class="text-xs text-zinc-400">Combine jewellery photos with live zoom/drag, text overlay, and watermark
+            removal.</p>
         </div>
       </div>
 
@@ -2010,35 +2014,55 @@
         <!-- Left: Inputs & Controls -->
         <div class="space-y-4">
           <div id="collabSlotsGrid" class="grid grid-cols-2 gap-3">
-            <label id="collabSlotA" for="collabFileA" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileA').click();}" draggable="true" ondragstart="onSlotDragStart(event,'A')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'A')"
+            <label id="collabSlotA" for="collabFileA"
+              onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileA').click();}"
+              draggable="true" ondragstart="onSlotDragStart(event,'A')" ondragover="event.preventDefault()"
+              ondrop="onSlotDrop(event,'A')"
               class="relative cursor-pointer block border border-dashed border-zinc-700 hover:border-indigo-500 rounded-xl p-2.5 text-center bg-zinc-950/60">
-              <button id="collabRemoveA" type="button" onclick="removeCollabSlot(event,'A')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
+              <button id="collabRemoveA" type="button" onclick="removeCollabSlot(event,'A')"
+                class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 1</span>
-              <input id="collabFileA" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('A', this)">
+              <input id="collabFileA" type="file" accept="image/*" class="hidden"
+                onchange="previewCollabInput('A', this)">
               <img id="collabThumbA" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintA" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
-            <label id="collabSlotB" for="collabFileB" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileB').click();}" draggable="true" ondragstart="onSlotDragStart(event,'B')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'B')"
+            <label id="collabSlotB" for="collabFileB"
+              onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileB').click();}"
+              draggable="true" ondragstart="onSlotDragStart(event,'B')" ondragover="event.preventDefault()"
+              ondrop="onSlotDrop(event,'B')"
               class="relative cursor-pointer block border border-dashed border-zinc-700 hover:border-indigo-500 rounded-xl p-2.5 text-center bg-zinc-950/60">
-              <button id="collabRemoveB" type="button" onclick="removeCollabSlot(event,'B')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
+              <button id="collabRemoveB" type="button" onclick="removeCollabSlot(event,'B')"
+                class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 2</span>
-              <input id="collabFileB" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('B', this)">
+              <input id="collabFileB" type="file" accept="image/*" class="hidden"
+                onchange="previewCollabInput('B', this)">
               <img id="collabThumbB" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintB" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
-            <label id="collabSlotC" for="collabFileC" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileC').click();}" draggable="true" ondragstart="onSlotDragStart(event,'C')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'C')"
+            <label id="collabSlotC" for="collabFileC"
+              onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileC').click();}"
+              draggable="true" ondragstart="onSlotDragStart(event,'C')" ondragover="event.preventDefault()"
+              ondrop="onSlotDrop(event,'C')"
               class="hidden relative cursor-pointer block border border-dashed border-zinc-700 hover:border-indigo-500 rounded-xl p-2.5 text-center bg-zinc-950/60">
-              <button id="collabRemoveC" type="button" onclick="removeCollabSlot(event,'C')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
+              <button id="collabRemoveC" type="button" onclick="removeCollabSlot(event,'C')"
+                class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 3</span>
-              <input id="collabFileC" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('C', this)">
+              <input id="collabFileC" type="file" accept="image/*" class="hidden"
+                onchange="previewCollabInput('C', this)">
               <img id="collabThumbC" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintC" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
-            <label id="collabSlotD" for="collabFileD" onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileD').click();}" draggable="true" ondragstart="onSlotDragStart(event,'D')" ondragover="event.preventDefault()" ondrop="onSlotDrop(event,'D')"
+            <label id="collabSlotD" for="collabFileD"
+              onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileD').click();}"
+              draggable="true" ondragstart="onSlotDragStart(event,'D')" ondragover="event.preventDefault()"
+              ondrop="onSlotDrop(event,'D')"
               class="hidden relative cursor-pointer block border border-dashed border-zinc-700 hover:border-indigo-500 rounded-xl p-2.5 text-center bg-zinc-950/60">
-              <button id="collabRemoveD" type="button" onclick="removeCollabSlot(event,'D')" class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
+              <button id="collabRemoveD" type="button" onclick="removeCollabSlot(event,'D')"
+                class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 4</span>
-              <input id="collabFileD" type="file" accept="image/*" class="hidden" onchange="previewCollabInput('D', this)">
+              <input id="collabFileD" type="file" accept="image/*" class="hidden"
+                onchange="previewCollabInput('D', this)">
               <img id="collabThumbD" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
               <span id="collabHintD" class="text-[11px] text-zinc-500">Click or Drop</span>
             </label>
@@ -2046,21 +2070,74 @@
 
           <div class="space-y-3 bg-zinc-950/50 border border-zinc-800/80 rounded-xl p-4 text-sm">
             <div>
-              <label class="block text-xs text-zinc-400 mb-1">Layout</label>
-              <select id="collabLayout" onchange="scheduleLivePreview()" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-200 text-xs">
-                <option value="side_by_side">2-Box: Side-by-Side (50 / 50)</option>
-                <option value="top_bottom">2-Box: Top / Bottom Split</option>
-                <option value="grid_3">3-Box: 1 Left + 2 Right</option>
-                <option value="grid_3_top">3-Box: 1 Top + 2 Bottom</option>
-                <option value="grid_4">4-Box: 2×2 Grid</option>
-                <option value="ai_blend">AI Seamless Blend</option>
-                <option value="pip">Picture-in-Picture (Inset)</option>
-              </select>
+              <label class="block text-xs text-zinc-400 mb-1.5">Layout</label>
+              <input type="hidden" id="collabLayout" value="side_by_side">
+              <div id="collabLayoutGrid" class="grid grid-cols-4 gap-1.5">
+                <button type="button" data-layout="side_by_side" onclick="selectCollabLayout('side_by_side')"
+                  title="2-Box: Side-by-Side"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-indigo-500 bg-indigo-600/20 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-cols-2 gap-0.5"><span class="bg-zinc-300 rounded-[2px]"></span><span
+                      class="bg-zinc-300 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-200">2 Side</span>
+                </button>
+                <button type="button" data-layout="top_bottom" onclick="selectCollabLayout('top_bottom')"
+                  title="2-Box: Top / Bottom"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-rows-2 gap-0.5"><span class="bg-zinc-400 rounded-[2px]"></span><span
+                      class="bg-zinc-400 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-300">2 Stack</span>
+                </button>
+                <button type="button" data-layout="grid_3" onclick="selectCollabLayout('grid_3')"
+                  title="3-Box: 1 Left + 2 Right"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-cols-2 grid-rows-2 gap-0.5"><span
+                      class="row-span-2 bg-zinc-400 rounded-[2px]"></span><span
+                      class="bg-zinc-400 rounded-[2px]"></span><span class="bg-zinc-400 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-300">3 Left</span>
+                </button>
+                <button type="button" data-layout="grid_3_top" onclick="selectCollabLayout('grid_3_top')"
+                  title="3-Box: 1 Top + 2 Bottom"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-cols-2 grid-rows-2 gap-0.5"><span
+                      class="col-span-2 bg-zinc-400 rounded-[2px]"></span><span
+                      class="bg-zinc-400 rounded-[2px]"></span><span class="bg-zinc-400 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-300">3 Top</span>
+                </button>
+                <button type="button" data-layout="grid_4" onclick="selectCollabLayout('grid_4')"
+                  title="4-Box: 2×2 Grid"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-cols-2 grid-rows-2 gap-0.5"><span
+                      class="bg-zinc-400 rounded-[2px]"></span><span class="bg-zinc-400 rounded-[2px]"></span><span
+                      class="bg-zinc-400 rounded-[2px]"></span><span class="bg-zinc-400 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-300">4 Grid</span>
+                </button>
+                <button type="button" data-layout="ai_blend" onclick="selectCollabLayout('ai_blend')"
+                  title="AI Seamless Blend"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 rounded-[2px] bg-gradient-to-r from-zinc-300 via-zinc-500 to-zinc-300"></div>
+                  <span class="text-[10px] text-zinc-300">Blend</span>
+                </button>
+                <button type="button" data-layout="pip" onclick="selectCollabLayout('pip')" title="Picture-in-Picture"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 bg-zinc-600 rounded-[2px] relative"><span
+                      class="w-3.5 h-3 bg-zinc-200 rounded-[1px] absolute bottom-0.5 right-0.5 border border-zinc-900"></span>
+                  </div>
+                  <span class="text-[10px] text-zinc-300">PiP</span>
+                </button>
+                <button type="button" data-layout="grid_3_col" onclick="selectCollabLayout('grid_3_col')"
+                  title="3-Box: 3 Columns"
+                  class="collab-layout-btn p-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1 transition">
+                  <div class="w-8 h-6 grid grid-cols-3 gap-0.5"><span class="bg-zinc-400 rounded-[2px]"></span><span
+                      class="bg-zinc-400 rounded-[2px]"></span><span class="bg-zinc-400 rounded-[2px]"></span></div>
+                  <span class="text-[10px] text-zinc-300">3 Col</span>
+                </button>
+              </div>
             </div>
             <div id="collabSlotsGrid" class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs text-zinc-400 mb-1">Aspect Ratio</label>
-                <select id="collabAspect" onchange="scheduleLivePreview()" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-200 text-xs">
+                <select id="collabAspect" onchange="scheduleLivePreview()"
+                  class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-zinc-200 text-xs">
                   <option value="1:1">1:1 Square</option>
                   <option value="4:5">4:5 Portrait</option>
                   <option value="16:9">16:9 Banner</option>
@@ -2068,43 +2145,15 @@
               </div>
               <div>
                 <label class="block text-xs text-zinc-400 mb-1">Border / Bg Color</label>
-                <input id="collabBgColor" type="color" value="#f5f0e8" oninput="scheduleLivePreview()" class="w-full h-8 bg-zinc-900 border border-zinc-700 rounded-lg cursor-pointer">
+                <input id="collabBgColor" type="color" value="#f5f0e8" oninput="scheduleLivePreview()"
+                  class="w-full h-8 bg-zinc-900 border border-zinc-700 rounded-lg cursor-pointer">
               </div>
             </div>
             <div>
               <label class="block text-xs text-zinc-400 mb-1">Gap / Padding: <span id="collabGapVal">16</span>px</label>
-              <input id="collabGap" type="range" min="0" max="48" value="16" oninput="document.getElementById('collabGapVal').textContent=this.value; scheduleLivePreview();" class="w-full">
-            </div>
-
-            <!-- Text Overlay (Canva-style, Drag on Preview) -->
-            <div class="border-t border-zinc-800 pt-3 space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-zinc-300">Text Overlay (Drag on Preview)</span>
-                <button type="button" onclick="resetCollabTextPos()" class="text-[11px] text-indigo-400 hover:text-indigo-300">Center</button>
-              </div>
-              <input id="collabText" type="text" placeholder="e.g. Bridal Gold Collection" oninput="renderCollabCanvas()"
-                class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-1.5 text-zinc-200 text-xs">
-              <div class="grid grid-cols-3 gap-2 items-center text-xs">
-                <div>
-                  <label class="block text-[10px] text-zinc-400 mb-0.5">Size: <span id="collabTextSizeVal">36</span>px</label>
-                  <input id="collabTextSize" type="range" min="16" max="96" value="36" oninput="document.getElementById('collabTextSizeVal').textContent=this.value; renderCollabCanvas();" class="w-full">
-                </div>
-                <div>
-                  <label class="block text-[10px] text-zinc-400 mb-0.5">Color</label>
-                  <input id="collabTextColor" type="color" value="#ffffff" oninput="renderCollabCanvas()" class="w-full h-7 bg-zinc-900 border border-zinc-700 rounded cursor-pointer">
-                </div>
-                <label class="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer pt-3">
-                  <input id="collabTextBold" type="checkbox" checked onchange="renderCollabCanvas()" class="rounded border-zinc-700 bg-zinc-900 text-indigo-600">
-                  <span>Bold</span>
-                </label>
-              </div>
-              <div class="grid grid-cols-2 gap-2 items-center text-xs">
-                <label class="flex items-center gap-1.5 text-zinc-300 cursor-pointer">
-                  <input id="collabTextBgOn" type="checkbox" onchange="renderCollabCanvas()" class="rounded border-zinc-700 bg-zinc-900 text-indigo-600">
-                  <span>Text Background</span>
-                </label>
-                <input id="collabTextBgColor" type="color" value="#000000" oninput="renderCollabCanvas()" class="w-full h-7 bg-zinc-900 border border-zinc-700 rounded cursor-pointer">
-              </div>
+              <input id="collabGap" type="range" min="0" max="48" value="16"
+                oninput="document.getElementById('collabGapVal').textContent=this.value; scheduleLivePreview();"
+                class="w-full">
             </div>
 
             <button type="button" onclick="saveCollabSettings()"
@@ -2117,13 +2166,47 @@
 
         <!-- Right: Interactive Live Canvas Preview -->
         <div class="lg:col-span-2 flex flex-col gap-3">
-          <div class="bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px] flex-1">
-            <canvas id="collabCanvas" class="hidden max-w-full max-h-[540px] rounded-lg shadow-2xl cursor-grab active:cursor-grabbing"></canvas>
+          <!-- Canva-style Floating Text Toolbar -->
+          <div id="canvaTextToolbar" class="hidden flex-wrap items-center gap-1.5 bg-zinc-900 border border-zinc-700/80 rounded-xl px-3 py-2 shadow-xl text-xs">
+            <input id="ctInput" type="text" placeholder="Edit text..." oninput="updateSelectedText('text', this.value)"
+              class="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-zinc-100 w-40">
+            <select id="ctFont" onchange="updateSelectedText('font', this.value)"
+              class="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-zinc-200">
+              <option value="sans-serif">Sans</option>
+              <option value="Georgia, serif">Serif</option>
+              <option value="monospace">Mono</option>
+              <option value="Impact, sans-serif">Impact</option>
+            </select>
+            <div class="inline-flex items-center border border-zinc-700 rounded-lg bg-zinc-950">
+              <button type="button" onclick="stepSelectedTextSize(-4)" class="px-2 py-1 text-zinc-300 hover:text-white">-</button>
+              <span id="ctSizeVal" class="px-1.5 text-zinc-200 min-w-[28px] text-center">36</span>
+              <button type="button" onclick="stepSelectedTextSize(4)" class="px-2 py-1 text-zinc-300 hover:text-white">+</button>
+            </div>
+            <input id="ctColor" type="color" value="#ffffff" title="Text Color" oninput="updateSelectedText('color', this.value)"
+              class="w-7 h-7 bg-zinc-950 border border-zinc-700 rounded cursor-pointer">
+            <button id="ctBold" type="button" onclick="toggleSelectedTextProp('bold')" class="px-2 py-1 rounded border border-zinc-700 font-bold">B</button>
+            <button id="ctItalic" type="button" onclick="toggleSelectedTextProp('italic')" class="px-2 py-1 rounded border border-zinc-700 italic">I</button>
+            <button id="ctUnderline" type="button" onclick="toggleSelectedTextProp('underline')" class="px-2 py-1 rounded border border-zinc-700 underline">U</button>
+            <button id="ctBgOn" type="button" onclick="toggleSelectedTextProp('bgOn')" class="px-2 py-1 rounded border border-zinc-700">BG</button>
+            <input id="ctBgColor" type="color" value="#000000" title="Background Color" oninput="updateSelectedText('bgColor', this.value)"
+              class="w-7 h-7 bg-zinc-950 border border-zinc-700 rounded cursor-pointer">
+            <button type="button" onclick="duplicateSelectedText()" title="Duplicate" class="px-2 py-1 rounded border border-zinc-700 text-zinc-300 hover:text-white">Copy</button>
+            <button type="button" onclick="deleteSelectedText()" title="Delete" class="px-2 py-1 rounded border border-red-800/70 text-red-400 hover:bg-red-950/60">Del</button>
+          </div>
+          <div
+            class="relative bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px] flex-1">
+            <button type="button" onclick="addCollabTextLayer()" title="Add Text Layer"
+              class="absolute top-3 right-3 z-20 w-8 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center shadow-lg transition">
+              <span class="text-xs font-bold leading-none">T+</span>
+            </button>
+            <canvas id="collabCanvas"
+              class="hidden max-w-full max-h-[540px] rounded-lg shadow-2xl cursor-grab active:cursor-grabbing"></canvas>
             <div id="collabEmptyState" class="text-center text-zinc-500 text-sm">
               Upload jewellery photos to start live editing (mouse wheel to zoom, drag to pan).
             </div>
             <p id="collabCanvasHint" class="hidden text-[11px] text-zinc-500 mt-2">
-              Hover over any photo: <strong class="text-zinc-300">Scroll</strong> to zoom in/out, <strong class="text-zinc-300">Drag</strong> to move.
+              Hover over any photo: <strong class="text-zinc-300">Scroll</strong> to zoom in/out, <strong
+                class="text-zinc-300">Drag</strong> to move.
             </p>
           </div>
           <button id="collabGenerateBtn" type="button" onclick="generateCollab(false)"
@@ -2178,6 +2261,18 @@
     let _collabDragLast = { x: 0, y: 0 };
     let _draggedSlotSource = null;
 
+    function selectCollabLayout(val) {
+      document.getElementById('collabLayout').value = val;
+      document.querySelectorAll('.collab-layout-btn').forEach((btn) => {
+        const active = btn.dataset.layout === val;
+        btn.classList.toggle('border-indigo-500', active);
+        btn.classList.toggle('bg-indigo-600/20', active);
+        btn.classList.toggle('border-zinc-700', !active);
+        btn.classList.toggle('bg-zinc-900', !active);
+      });
+      scheduleLivePreview();
+    }
+
     function saveCollabSettings() {
       const settings = {
         layout: document.getElementById('collabLayout').value,
@@ -2202,7 +2297,7 @@
         const raw = localStorage.getItem('collab_studio_settings');
         if (!raw) return;
         const s = JSON.parse(raw);
-        if (s.layout) document.getElementById('collabLayout').value = s.layout;
+        if (s.layout) selectCollabLayout(s.layout);
         if (s.aspect) document.getElementById('collabAspect').value = s.aspect;
         if (s.bgColor) document.getElementById('collabBgColor').value = s.bgColor;
         if (s.gap !== undefined) {
@@ -2220,11 +2315,93 @@
         if (s.textBgColor) document.getElementById('collabTextBgColor').value = s.textBgColor;
         if (s.textPos) _collabTextPos = s.textPos;
         updateCollabSlotVisibility();
-      } catch (e) {}
+      } catch (e) { }
     })();
 
-    function resetCollabTextPos() {
-      _collabTextPos = { x: 50, y: 88 };
+    let _collabTexts = [];
+    let _selectedTextId = null;
+
+    function addCollabTextLayer() {
+      const id = 't_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+      const offset = (_collabTexts.length % 4) * 8;
+      _collabTexts.push({
+        id,
+        text: 'Bridal Gold Collection',
+        x: 50,
+        y: Math.min(90, 20 + offset + 60),
+        size: 36,
+        font: 'sans-serif',
+        color: '#ffffff',
+        bold: true,
+        italic: false,
+        underline: false,
+        bgOn: false,
+        bgColor: '#000000',
+      });
+      _selectedTextId = id;
+      syncCanvaTextToolbar();
+      renderCollabCanvas();
+    }
+
+    function syncCanvaTextToolbar() {
+      const bar = document.getElementById('canvaTextToolbar');
+      const t = _collabTexts.find((item) => item.id === _selectedTextId);
+      if (!t) {
+        bar.classList.add('hidden');
+        bar.classList.remove('flex');
+        return;
+      }
+      bar.classList.remove('hidden');
+      bar.classList.add('flex');
+      document.getElementById('ctInput').value = t.text;
+      document.getElementById('ctFont').value = t.font;
+      document.getElementById('ctSizeVal').textContent = t.size;
+      document.getElementById('ctColor').value = t.color;
+      document.getElementById('ctBgColor').value = t.bgColor;
+      [['ctBold', t.bold], ['ctItalic', t.italic], ['ctUnderline', t.underline], ['ctBgOn', t.bgOn]].forEach(([id, active]) => {
+        const el = document.getElementById(id);
+        el.classList.toggle('bg-indigo-600', active);
+        el.classList.toggle('text-white', active);
+      });
+    }
+
+    function updateSelectedText(prop, val) {
+      const t = _collabTexts.find((item) => item.id === _selectedTextId);
+      if (!t) return;
+      t[prop] = val;
+      renderCollabCanvas();
+    }
+
+    function stepSelectedTextSize(delta) {
+      const t = _collabTexts.find((item) => item.id === _selectedTextId);
+      if (!t) return;
+      t.size = Math.max(12, Math.min(120, t.size + delta));
+      syncCanvaTextToolbar();
+      renderCollabCanvas();
+    }
+
+    function toggleSelectedTextProp(prop) {
+      const t = _collabTexts.find((item) => item.id === _selectedTextId);
+      if (!t) return;
+      t[prop] = !t[prop];
+      syncCanvaTextToolbar();
+      renderCollabCanvas();
+    }
+
+    function duplicateSelectedText() {
+      const t = _collabTexts.find((item) => item.id === _selectedTextId);
+      if (!t) return;
+      const copy = { ...t, id: 't_' + Date.now(), x: Math.min(90, t.x + 4), y: Math.min(90, t.y + 4) };
+      _collabTexts.push(copy);
+      _selectedTextId = copy.id;
+      syncCanvaTextToolbar();
+      renderCollabCanvas();
+    }
+
+    function deleteSelectedText() {
+      _collabTexts = _collabTexts.filter((item) => item.id !== _selectedTextId);
+      _selectedTextId = _collabTexts.length ? _collabTexts[_collabTexts.length - 1].id : null;
+      syncCanvaTextToolbar();
       renderCollabCanvas();
     }
 
@@ -2271,11 +2448,11 @@
       const sC = document.getElementById('collabSlotC');
       const sD = document.getElementById('collabSlotD');
 
-      const count = layout === 'grid_4' ? 4 : (layout === 'grid_3' || layout === 'grid_3_top') ? 3 : 2;
+      const count = layout === 'grid_4' ? 4 : (layout === 'grid_3' || layout === 'grid_3_top' || layout === 'grid_3_col') ? 3 : 2;
       sC.classList.toggle('hidden', count < 3);
       sD.classList.toggle('hidden', count < 4);
 
-      grid.className = layout === 'top_bottom' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-3';
+      grid.className = layout === 'top_bottom' ? 'grid grid-cols-1 gap-3' : layout === 'grid_3_col' ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-3';
       sA.classList.remove('row-span-2', 'col-span-2');
       if (layout === 'grid_3') sA.classList.add('row-span-2');
       if (layout === 'grid_3_top') sA.classList.add('col-span-2');
@@ -2373,6 +2550,14 @@
           { slot: 'A', x: gap, y: gap, w: innerW, h: halfH },
           { slot: 'B', x: gap, y: gap * 2 + halfH, w: halfW, h: halfH },
           { slot: 'C', x: gap * 2 + halfW, y: gap * 2 + halfH, w: halfW, h: halfH },
+        ];
+      }
+      if (layout === 'grid_3_col') {
+        const colW = Math.floor((cw - gap * 4) / 3);
+        return [
+          { slot: 'A', x: gap, y: gap, w: colW, h: innerH },
+          { slot: 'B', x: gap * 2 + colW, y: gap, w: colW, h: innerH },
+          { slot: 'C', x: gap * 3 + colW * 2, y: gap, w: colW, h: innerH },
         ];
       }
       if (layout === 'grid_4') {
@@ -2484,23 +2669,25 @@
         }
       });
 
-      const txt = (document.getElementById('collabText').value || '').trim();
-      if (txt) {
-        const fSize = Math.round(parseInt(document.getElementById('collabTextSize').value || 36) * (cw / 1200));
-        const bold = document.getElementById('collabTextBold').checked ? 'bold ' : '';
+      _collabTexts.forEach((t) => {
+        const txt = (t.text || '').trim();
+        if (!txt) return;
+        const fSize = Math.round(t.size * (cw / 1200));
+        const style = `${t.italic ? 'italic ' : ''}${t.bold ? 'bold ' : ''}`;
         ctx.save();
-        ctx.font = `${bold}${fSize}px sans-serif`;
+        ctx.font = `${style}${fSize}px ${t.font || 'sans-serif'}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const tx = cw * (_collabTextPos.x / 100);
-        const ty = ch * (_collabTextPos.y / 100);
-        if (document.getElementById('collabTextBgOn').checked) {
-          const metrics = ctx.measureText(txt);
-          const padX = Math.max(10, fSize * 0.45);
-          const padY = Math.max(6, fSize * 0.25);
-          const rw = metrics.width + padX * 2;
-          const rh = fSize + padY * 2;
-          ctx.fillStyle = document.getElementById('collabTextBgColor').value || '#000000';
+        const tx = cw * (t.x / 100);
+        const ty = ch * (t.y / 100);
+        const metrics = ctx.measureText(txt);
+        const padX = Math.max(10, fSize * 0.45);
+        const padY = Math.max(6, fSize * 0.25);
+        const rw = metrics.width + padX * 2;
+        const rh = fSize + padY * 2;
+
+        if (t.bgOn) {
+          ctx.fillStyle = t.bgColor || '#000000';
           ctx.globalAlpha = 0.78;
           ctx.beginPath();
           ctx.roundRect(tx - rw / 2, ty - rh / 2, rw, rh, Math.max(6, fSize * 0.22));
@@ -2510,10 +2697,26 @@
           ctx.shadowColor = 'rgba(0,0,0,0.65)';
           ctx.shadowBlur = Math.max(4, fSize * 0.18);
         }
-        ctx.fillStyle = document.getElementById('collabTextColor').value || '#ffffff';
+        ctx.fillStyle = t.color || '#ffffff';
         ctx.fillText(txt, tx, ty);
+
+        if (t.underline) {
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = t.color || '#ffffff';
+          ctx.lineWidth = Math.max(1.5, fSize * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(tx - metrics.width / 2, ty + fSize * 0.48);
+          ctx.lineTo(tx + metrics.width / 2, ty + fSize * 0.48);
+          ctx.stroke();
+        }
+        if (t.id === _selectedTextId) {
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = '#8b5cf6';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(tx - rw / 2 - 2, ty - rh / 2 - 2, rw + 4, rh + 4);
+        }
         ctx.restore();
-      }
+      });
     }
 
     (function initCollabCanvasEvents() {
@@ -2545,11 +2748,16 @@
         const rect = canvas.getBoundingClientRect();
         const cx = ((e.clientX - rect.left) / rect.width) * 100;
         const cy = ((e.clientY - rect.top) / rect.height) * 100;
-        const txt = (document.getElementById('collabText').value || '').trim();
-        if (txt && Math.abs(cx - _collabTextPos.x) < 18 && Math.abs(cy - _collabTextPos.y) < 10) {
-          _collabDraggingText = true;
-          _collabDragLast = { x: e.clientX, y: e.clientY };
-          return;
+        for (let i = _collabTexts.length - 1; i >= 0; i--) {
+          const t = _collabTexts[i];
+          if (Math.abs(cx - t.x) < 18 && Math.abs(cy - t.y) < 10) {
+            _selectedTextId = t.id;
+            _collabDraggingText = true;
+            _collabDragLast = { x: e.clientX, y: e.clientY };
+            syncCanvaTextToolbar();
+            renderCollabCanvas();
+            return;
+          }
         }
         const slot = _getCollabHitSlot(e.clientX, e.clientY);
         if (!_collabImgs[slot]) return;
@@ -2559,12 +2767,14 @@
 
       window.addEventListener('mousemove', (e) => {
         if (_collabDraggingText) {
+          const t = _collabTexts.find((item) => item.id === _selectedTextId);
+          if (!t) return;
           const rect = canvas.getBoundingClientRect();
           const dxPct = ((e.clientX - _collabDragLast.x) / rect.width) * 100;
           const dyPct = ((e.clientY - _collabDragLast.y) / rect.height) * 100;
           _collabDragLast = { x: e.clientX, y: e.clientY };
-          _collabTextPos.x = Math.max(5, Math.min(95, _collabTextPos.x + dxPct));
-          _collabTextPos.y = Math.max(5, Math.min(95, _collabTextPos.y + dyPct));
+          t.x = Math.max(5, Math.min(95, t.x + dxPct));
+          t.y = Math.max(5, Math.min(95, t.y + dyPct));
           renderCollabCanvas();
           return;
         }
@@ -2610,14 +2820,7 @@
         fd.append('aspect', document.getElementById('collabAspect').value);
         fd.append('gap', document.getElementById('collabGap').value);
         fd.append('bg_color', document.getElementById('collabBgColor').value);
-        fd.append('text', document.getElementById('collabText').value || '');
-        fd.append('text_x', _collabTextPos.x);
-        fd.append('text_y', _collabTextPos.y);
-        fd.append('text_size', document.getElementById('collabTextSize').value);
-        fd.append('text_color', document.getElementById('collabTextColor').value);
-        fd.append('text_bold', document.getElementById('collabTextBold').checked);
-        fd.append('text_bg_on', document.getElementById('collabTextBgOn').checked);
-        fd.append('text_bg_color', document.getElementById('collabTextBgColor').value);
+        fd.append('texts_json', JSON.stringify(_collabTexts));
         fd.append('preview', isPreview ? 'true' : 'false');
 
         const res = await fetch('/api/collab', { method: 'POST', body: fd });

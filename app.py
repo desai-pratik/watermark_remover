@@ -723,6 +723,12 @@ def api_collab():
         _place(img_a, gap, gap, inner_w, half_h, zoom_a, pan_x_a, pan_y_a)
         _place(img_b, gap, gap * 2 + half_h, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
         _place(img_c, gap * 2 + half_w, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
+    elif layout == "grid_3_col":
+        col_w = (cw - gap * 4) // 3
+        inner_h = ch - gap * 2
+        _place(img_a, gap, gap, col_w, inner_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap * 2 + col_w, gap, col_w, inner_h, zoom_b, pan_x_b, pan_y_b)
+        _place(img_c, gap * 3 + col_w * 2, gap, col_w, inner_h, zoom_c, pan_x_c, pan_y_c)
     elif layout == "grid_4":
         half_w = (cw - gap * 3) // 2
         half_h = (ch - gap * 3) // 2
@@ -753,37 +759,57 @@ def api_collab():
             cv2.rectangle(canvas, (px - border, py - border), (px + pw + border, py + ph + border), bg_bgr, -1)
             canvas[py:py + ph, px:px + pw] = _fit_cover(img_b, pw, ph, zoom_b, pan_x_b, pan_y_b)
 
-    text_val = (request.form.get("text") or "").strip()
-    if text_val:
-        from PIL import Image, ImageDraw, ImageFont
-        text_x = float(request.form.get("text_x", "50") or 50)
-        text_y = float(request.form.get("text_y", "88") or 88)
-        text_size = max(12, int(float(request.form.get("text_size", "36") or 36) * (cw / 1200.0)))
-        text_color = request.form.get("text_color", "#ffffff") or "#ffffff"
-        text_bold = request.form.get("text_bold", "true").lower() == "true"
+    texts_raw = request.form.get("texts_json")
+    texts_list = []
+    if texts_raw:
+        try:
+            texts_list = json.loads(texts_raw)
+        except Exception:
+            texts_list = []
 
+    if texts_list:
+        from PIL import Image, ImageDraw, ImageFont
         pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
         draw = ImageDraw.Draw(pil_img)
-        font_name = "arialbd.ttf" if text_bold else "arial.ttf"
-        try:
-            font = ImageFont.truetype(font_name, text_size)
-        except Exception:
-            font = ImageFont.load_default()
-        tx = int(cw * (text_x / 100.0))
-        ty = int(ch * (text_y / 100.0))
-        if request.form.get("text_bg_on", "false").lower() == "true":
-            bg_col = request.form.get("text_bg_color", "#000000") or "#000000"
-            bbox = draw.textbbox((tx, ty), text_val, font=font, anchor="mm")
-            pad_x, pad_y = max(12, int(text_size * 0.45)), max(8, int(text_size * 0.25))
-            draw.rounded_rectangle(
-                [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y],
-                radius=max(8, int(text_size * 0.22)),
-                fill=bg_col,
-            )
-        else:
-            off = max(2, text_size // 18)
-            draw.text((tx + off, ty + off), text_val, font=font, fill=(0, 0, 0), anchor="mm")
-        draw.text((tx, ty), text_val, font=font, fill=text_color, anchor="mm")
+        for t in texts_list:
+            txt = str(t.get("text") or "").strip()
+            if not txt:
+                continue
+            tx = int(cw * (float(t.get("x", 50)) / 100.0))
+            ty = int(ch * (float(t.get("y", 88)) / 100.0))
+            t_size = max(12, int(float(t.get("size", 36)) * (cw / 1200.0)))
+            t_col = t.get("color") or "#ffffff"
+            is_bold = bool(t.get("bold", True))
+            is_italic = bool(t.get("italic", False))
+            font_pref = str(t.get("font") or "sans-serif").lower()
+            if "serif" in font_pref and "sans" not in font_pref:
+                fname = "georgiab.ttf" if is_bold else "georgia.ttf"
+            elif "mono" in font_pref:
+                fname = "courbd.ttf" if is_bold else "cour.ttf"
+            elif "impact" in font_pref:
+                fname = "impact.ttf"
+            else:
+                fname = "arialbi.ttf" if (is_bold and is_italic) else ("arialbd.ttf" if is_bold else ("ariali.ttf" if is_italic else "arial.ttf"))
+            try:
+                font = ImageFont.truetype(fname, t_size)
+            except Exception:
+                font = ImageFont.load_default()
+            bbox = draw.textbbox((tx, ty), txt, font=font, anchor="mm")
+            if t.get("bgOn"):
+                bg_col = t.get("bgColor") or "#000000"
+                pad_x, pad_y = max(12, int(t_size * 0.45)), max(8, int(t_size * 0.25))
+                draw.rounded_rectangle(
+                    [bbox[0] - pad_x, bbox[1] - pad_y, bbox[2] + pad_x, bbox[3] + pad_y],
+                    radius=max(8, int(t_size * 0.22)),
+                    fill=bg_col,
+                )
+            else:
+                off = max(2, t_size // 18)
+                draw.text((tx + off, ty + off), txt, font=font, fill=(0, 0, 0), anchor="mm")
+            draw.text((tx, ty), txt, font=font, fill=t_col, anchor="mm")
+            if t.get("underline"):
+                uy = bbox[3] + max(2, t_size // 16)
+                draw.line([(bbox[0], uy), (bbox[2], uy)], fill=t_col, width=max(2, t_size // 16))
         canvas = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
     ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 95])
