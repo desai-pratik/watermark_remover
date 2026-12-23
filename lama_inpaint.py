@@ -214,9 +214,11 @@ def extract_mask_clusters_for_client(mask_small: np.ndarray, orig_w: int, orig_h
         return []
     sh, sw = mask_small.shape[:2]
     if sw != orig_w or sh != orig_h:
+        upscale = max(orig_w / max(sw, 1), orig_h / max(sh, 1))
         up = cv2.resize(mask_small, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
         mask_full = ((up > 64).astype(np.uint8) * 255)
-        k_safe = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        dil_k = max(3, int(round(upscale * 2.0)) | 1)
+        k_safe = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k))
         mask_full = cv2.dilate(mask_full, k_safe)
     else:
         mask_full = (mask_small > 0).astype(np.uint8) * 255

@@ -65,6 +65,7 @@ ITEMS = {}
 PROCESS_LOCK = threading.Lock()
 THUMB_LOCK = threading.Lock()
 LAST_PRUNE_TIME = 0.0
+DETECT_CALL_COUNT = 0
 
 
 def _get_session_id():
@@ -401,7 +402,8 @@ def apply_patches():
 
 @app.route("/api/detect-mask", methods=["POST"])
 def detect_mask_endpoint():
-    """Fast in-memory watermark mask detection on a ~1024px JPEG preview (zero 2K upload/disk I/O)."""
+    """Fast in-memory watermark mask detection on a JPEG preview with automatic enhanced fallback."""
+    global DETECT_CALL_COUNT
     file = request.files.get("file")
     if not file:
         return jsonify({"error": "No preview file provided"}), 400
@@ -414,17 +416,35 @@ def detect_mask_endpoint():
     retry = request.form.get("retry") == "1"
 
     raw = np.frombuffer(file.read(), dtype=np.uint8)
-    small = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-    if small is None:
-        return jsonify({"error": "Could not decode preview image"}), 400
+    lock_ctx = PROCESS_LOCK if LOW_MEM_MODE else contextlib.nullcontext()
+    auto_enhanced = False
+    with lock_ctx:
+        small = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        if small is None:
+            del raw
+            return jsonify({"error": "Could not decode preview image"}), 400
 
-    if orig_w <= 0 or orig_h <= 0:
-        orig_h, orig_w = small.shape[:2]
+        if orig_w <= 0 or orig_h <= 0:
+            orig_h, orig_w = small.shape[:2]
 
-    mask_small = full_watermark_and_logo_mask(small, enhanced=retry)
-    clusters = extract_mask_clusters_for_client(mask_small, orig_w, orig_h, enhanced=retry)
-    del raw, small, mask_small
-    return jsonify({"success": True, "clusters": clusters})
+        mask_small = full_watermark_and_logo_mask(small, enhanced=retry)
+        # Auto-retry with enhanced sensitivity in the same request if nothing found on first pass
+        if not retry and not np.any(mask_small > 0):
+            mask_enh = full_watermark_and_logo_mask(small, enhanced=True)
+            if np.any(mask_enh > 0):
+                mask_small = mask_enh
+                auto_enhanced = True
+            else:
+                del mask_enh
+
+        clusters = extract_mask_clusters_for_client(mask_small, orig_w, orig_h, enhanced=(retry or auto_enhanced))
+        del raw, small, mask_small
+        if LOW_MEM_MODE:
+            DETECT_CALL_COUNT += 1
+            if DETECT_CALL_COUNT % 20 == 0:
+                gc.collect()
+
+    return jsonify({"success": True, "clusters": clusters, "autoEnhanced": auto_enhanced})
 
 
 @app.route("/api/process", methods=["POST"])

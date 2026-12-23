@@ -762,7 +762,8 @@
     const cleanedFallbackBlobs = new Map();
     const hardwareCores = navigator.hardwareConcurrency || 4;
     const lowRamDevice = navigator.deviceMemory && navigator.deviceMemory <= 4;
-    const LAMA_POOL_SIZE = lowRamDevice || hardwareCores <= 2 ? 1 : (hardwareCores >= 8 ? 3 : 2);
+    // Cap at 2 WASM workers to keep browser heap stable across 100+ image batches
+    const LAMA_POOL_SIZE = lowRamDevice || hardwareCores <= 2 ? 1 : 2;
 
     const lamaPool = [];
     let lamaPoolInitPromise = null;
@@ -823,7 +824,7 @@
       }
     }
 
-    function createLamaWorkerInstance(pendingMap) {
+    function createLamaWorkerInstance(pendingMap, onCrash) {
       const workerSource = `
         importScripts('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js');
         ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
@@ -888,7 +889,9 @@
         };
       `;
       const blob = new Blob([workerSource], { type: 'application/javascript' });
-      const worker = new Worker(URL.createObjectURL(blob));
+      const workerUrl = URL.createObjectURL(blob);
+      const worker = new Worker(workerUrl);
+      URL.revokeObjectURL(workerUrl);
       worker.onmessage = (e) => {
         const { id, ok, outBuf, error } = e.data;
         const pending = pendingMap.get(id);
@@ -898,42 +901,69 @@
         else pending.reject(new Error(error || 'Worker error'));
       };
       worker.onerror = (err) => {
-        for (const p of pendingMap.values()) p.reject(new Error(err.message || 'Worker crashed'));
+        const msg = (err && err.message) || 'Worker crashed';
+        for (const p of pendingMap.values()) p.reject(new Error(msg));
         pendingMap.clear();
+        if (onCrash) onCrash(msg);
       };
       return worker;
     }
 
     function createPoolSlot(bytesCopy) {
       const pendingMap = new Map();
-      const worker = createLamaWorkerInstance(pendingMap);
-      const id = ++workerReqCounter;
-      const readyPromise = new Promise((resolve, reject) => {
-        pendingMap.set(id, { resolve, reject });
-        worker.postMessage({ id, type: 'init', bytes: bytesCopy.buffer }, [bytesCopy.buffer]);
+      const slot = { worker: null, pendingMap, busy: false, ready: false, dead: false, readyPromise: null };
+      slot.worker = createLamaWorkerInstance(pendingMap, () => {
+        slot.dead = true;
+        slot.ready = false;
+        slot.busy = false;
+        const idx = lamaPool.indexOf(slot);
+        if (idx !== -1) lamaPool.splice(idx, 1);
+        try { slot.worker.terminate(); } catch (e) { }
+        if (lamaPool.filter(s => !s.dead).length === 0) {
+          lamaPoolInitPromise = null;
+          while (slotWaiters.length > 0) {
+            slotWaiters.shift().reject(new Error('All AI workers crashed; retrying...'));
+          }
+        }
       });
-      return { worker, pendingMap, busy: false, ready: false, readyPromise };
+      const id = ++workerReqCounter;
+      slot.readyPromise = new Promise((resolve, reject) => {
+        pendingMap.set(id, { resolve, reject });
+        slot.worker.postMessage({ id, type: 'init', bytes: bytesCopy.buffer }, [bytesCopy.buffer]);
+      });
+      return slot;
     }
 
     const slotWaiters = [];
     function releasePoolSlot(slot) {
+      if (slot.dead) return;
       slot.busy = false;
       if (slotWaiters.length > 0 && slot.ready) {
-        const nextResolve = slotWaiters.shift();
+        const next = slotWaiters.shift();
         slot.busy = true;
-        nextResolve(slot);
+        next.resolve(slot);
       }
     }
 
     async function acquirePoolSlot(onStatus) {
       await ensureLamaWorkerPool(onStatus);
       for (const slot of lamaPool) {
-        if (slot.ready && !slot.busy) {
+        if (!slot.dead && slot.ready && !slot.busy) {
           slot.busy = true;
           return slot;
         }
       }
-      return new Promise((resolve) => slotWaiters.push(resolve));
+      if (lamaPool.filter(s => !s.dead).length === 0) {
+        lamaPoolInitPromise = null;
+        await ensureLamaWorkerPool(onStatus);
+        for (const slot of lamaPool) {
+          if (!slot.dead && slot.ready && !slot.busy) {
+            slot.busy = true;
+            return slot;
+          }
+        }
+      }
+      return new Promise((resolve, reject) => slotWaiters.push({ resolve, reject }));
     }
 
     function ensureLamaWorkerPool(onStatus) {
@@ -1118,6 +1148,46 @@
       return alpha;
     }
 
+    async function fetchDetectMaskWithRetry(detectBlob, origW, origH, retryFlag) {
+      const maxAttempts = 3;
+      let lastRes = null;
+      let lastErr = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 45000);
+        try {
+          const fd = new FormData();
+          fd.append('file', detectBlob, 'detect.jpg');
+          fd.append('origW', String(origW));
+          fd.append('origH', String(origH));
+          fd.append('retry', retryFlag ? '1' : '0');
+
+          const res = await fetch('/api/detect-mask', {
+            method: 'POST',
+            headers: { 'X-Session-ID': sessionId },
+            body: fd,
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+          const data = await parseJsonSafe(res);
+          if (res.ok && data.success) {
+            return { ok: true, status: res.status, data };
+          }
+          lastRes = { ok: false, status: res.status, data };
+          const transient = res.status === 429 || res.status >= 500;
+          if (!transient || attempt === maxAttempts - 1) return lastRes;
+        } catch (err) {
+          clearTimeout(timeoutId);
+          lastErr = err;
+          if (attempt === maxAttempts - 1) {
+            return { ok: false, status: 0, data: { error: err && err.message ? err.message : 'Network error' } };
+          }
+        }
+        await new Promise(r => setTimeout(r, 800 * Math.pow(2, attempt)));
+      }
+      return lastRes || { ok: false, status: 0, data: { error: lastErr ? lastErr.message : 'Detection failed' } };
+    }
+
     async function processLocalFileFast(img, retry, onStatus) {
       if (onStatus) onStatus('Detecting watermark...');
       const origBitmap = await createImageBitmap(img.rawFile);
@@ -1126,36 +1196,38 @@
       img.width = origW;
       img.height = origH;
 
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = origW;
-      outCanvas.height = origH;
-      const outCtx = outCanvas.getContext('2d');
+      let outCanvas = null;
 
       try {
-        // 1. Send <=1024px JPEG (~90-150 KB) for mask detection only
+        // 1. Send <=1024px JPEG (~90-150 KB) with retry/backoff (server auto-retries enhanced if 0 px)
         const detectBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1024, 0.88);
-        const fd = new FormData();
-        fd.append('file', detectBlob, 'detect.jpg');
-        fd.append('origW', String(origW));
-        fd.append('origH', String(origH));
-        fd.append('retry', retry ? '1' : '0');
+        let detectResult = await fetchDetectMaskWithRetry(detectBlob, origW, origH, retry);
+        if (!detectResult.ok) return detectResult;
 
-        const detectRes = await fetch('/api/detect-mask', {
-          method: 'POST',
-          headers: { 'X-Session-ID': sessionId },
-          body: fd
-        });
-        const detectData = await parseJsonSafe(detectRes);
-        if (!detectRes.ok || !detectData.success) {
-          return { ok: false, status: detectRes.status, data: detectData };
+        let clusters = detectResult.data.clusters || [];
+        let effectiveEnhanced = !!retry || !!detectResult.data.autoEnhanced;
+
+        // 2. High-res fallback for large 2K/4K photos when 1024px preview missed a faint/small watermark
+        if (clusters.length === 0 && Math.max(origW, origH) > 1200) {
+          if (onStatus) onStatus('Re-scanning at higher resolution...');
+          const hiBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1600, 0.92);
+          const hiResult = await fetchDetectMaskWithRetry(hiBlob, origW, origH, true);
+          if (hiResult.ok && (hiResult.data.clusters || []).length > 0) {
+            detectResult = hiResult;
+            clusters = hiResult.data.clusters || [];
+            effectiveEnhanced = true;
+          }
         }
 
-        const clusters = detectData.clusters || [];
         let cleanedBlob;
 
         if (clusters.length === 0) {
           cleanedBlob = img.rawFile;
         } else {
+          outCanvas = document.createElement('canvas');
+          outCanvas.width = origW;
+          outCanvas.height = origH;
+          const outCtx = outCanvas.getContext('2d');
           outCtx.drawImage(origBitmap, 0, 0);
 
           const cropCanvas = document.createElement('canvas');
@@ -1209,7 +1281,7 @@
                 maskArr[i] = m512Rgba[p] > 0 ? 1.0 : 0.0;
               }
 
-              const u8Chw = await runLama512RawInPool(imgArr, maskArr, !!retry, onStatus);
+              const u8Chw = await runLama512RawInPool(imgArr, maskArr, effectiveEnhanced, onStatus);
               const out512Img = out512Ctx.createImageData(512, 512);
               const dst512 = out512Img.data;
               for (let i = 0; i < nPix512; i++) {
@@ -1255,7 +1327,7 @@
           }
 
           const outMime = img.rawFile.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
-          cleanedBlob = await canvasToBlobAsync(outCanvas, outMime, outMime === 'image/jpeg' ? 0.95 : undefined);
+          cleanedBlob = await canvasToBlobAsync(outCanvas, outMime, outMime === 'image/jpeg' ? 0.98 : undefined);
         }
 
         const thumbSrc = clusters.length === 0 ? origBitmap : outCanvas;
@@ -1273,6 +1345,7 @@
           status: 200,
           data: {
             success: true,
+            noWatermark: clusters.length === 0,
             cleanedCacheKey: cacheKey,
             cleanedUrl: URL.createObjectURL(cleanedBlob),
             cleanedPreviewUrl: URL.createObjectURL(previewBlob),
@@ -1281,8 +1354,10 @@
         };
       } finally {
         try { origBitmap.close(); } catch (e) { }
-        outCanvas.width = 0;
-        outCanvas.height = 0;
+        if (outCanvas) {
+          outCanvas.width = 0;
+          outCanvas.height = 0;
+        }
       }
     }
 
@@ -1414,28 +1489,36 @@
         await ensureLamaWorkerPool((msg) => {
           progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></span> ${msg}`;
         });
-        const CONCURRENCY = Math.min(lamaPool.length || LAMA_POOL_SIZE, total);
+        const CONCURRENCY = Math.min(Math.max(1, lamaPool.length || LAMA_POOL_SIZE), total);
+        const failedQueue = [];
+        let noWatermarkCount = 0;
+
+        async function runFastBatchItem(img, isRetryPass) {
+          img.status = 'processing';
+          updateSingleCard(img);
+          try {
+            const result = await processLocalFileFast(img, isRetryPass, null);
+            if (result.ok) {
+              applyEraseSuccess(img, result.data);
+              completedCount++;
+              if (result.data.noWatermark) noWatermarkCount++;
+              return true;
+            }
+            img.status = 'pending';
+            lastError = result.data.error || `HTTP ${result.status}`;
+            return false;
+          } catch (err) {
+            img.status = 'pending';
+            lastError = err.message;
+            return false;
+          }
+        }
+
         async function fastWorker() {
           while (nextIndex < total && !abortBatch) {
             const img = pendingList[nextIndex++];
-            img.status = 'processing';
-            updateSingleCard(img);
-
-            try {
-              const result = await processLocalFileFast(img, false, null);
-              if (result.ok) {
-                applyEraseSuccess(img, result.data);
-                completedCount++;
-              } else {
-                img.status = 'pending';
-                lastError = result.data.error || `HTTP ${result.status}`;
-                if (result.status === 404) abortBatch = true;
-              }
-            } catch (err) {
-              img.status = 'pending';
-              lastError = err.message;
-            }
-
+            const ok = await runFastBatchItem(img, false);
+            if (!ok) failedQueue.push(img);
             finishedCount++;
             updateSingleCard(img);
             updateStats();
@@ -1443,6 +1526,25 @@
           }
         }
         await Promise.all(Array.from({ length: CONCURRENCY }, () => fastWorker()));
+
+        // Automatic sequential retry pass for any transient failures during 100+ image batches
+        if (failedQueue.length > 0 && !abortBatch) {
+          progressText.innerHTML = `<span class="inline-block w-3.5 h-3.5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></span> Retrying ${failedQueue.length} failed image(s)...`;
+          const stillFailed = [];
+          for (const img of failedQueue) {
+            await new Promise(r => setTimeout(r, 400));
+            const ok = await runFastBatchItem(img, true);
+            if (!ok) stillFailed.push(img);
+            updateSingleCard(img);
+            updateStats();
+          }
+          if (stillFailed.length > 0) {
+            alert(`${stillFailed.length} image(s) failed${lastError ? ' (' + lastError + ')' : ''}.\nClick "Process All" again to retry them.`);
+          }
+        }
+        if (noWatermarkCount > 0) {
+          console.info(`${noWatermarkCount} image(s) had no detectable watermark after 1024px, enhanced, and 1600px checks.`);
+        }
       } else if (USE_CLIENT_LAMA) {
         // Pipeline: prepare next image's patches while browser Web Worker runs LaMa on current image
         let prefetchedPrep = null;
