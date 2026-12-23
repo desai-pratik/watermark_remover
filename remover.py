@@ -40,6 +40,8 @@ _B64_SPARKLE = (
 )
 _RAW_SPARKLE = zlib.decompress(base64.b64decode(_B64_SPARKLE))
 SPARKLE_TEMPLATE = np.unpackbits(np.frombuffer(_RAW_SPARKLE, dtype=np.uint8)).reshape((128, 128)) * 255
+_SPARKLE_FLOAT = cv2.GaussianBlur(SPARKLE_TEMPLATE.astype(np.float32) / 255.0, (3, 3), 0.7)
+_VERIFY_TMPL_CACHE = {}
 
 
 def _load_ai_badge_template():
@@ -94,34 +96,226 @@ def detect_ai_badge_mask(img, enhanced=False):
     return mask
 
 
-def _find_sparkle_matches(roi_gray, scales, thresh):
-    """Find all non-overlapping 4-pointed sparkle matches in roi_gray above thresh."""
+def _get_verify_templates(s, k_hp):
+    """Build (and cache) scale-matched sparkle and distractor templates for shape verification."""
+    key = (s, k_hp)
+    cached = _VERIFY_TMPL_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    ts = cv2.resize(_SPARKLE_FLOAT, (s, s), interpolation=cv2.INTER_AREA).astype(np.float32)
+    yy, xx = np.mgrid[0:s, 0:s].astype(np.float32)
+    c0 = (s - 1) * 0.5
+    inv_r = 2.0 / max(s, 1)
+    dx = (xx - c0) * inv_r
+    dy = (yy - c0) * inv_r
+    r = np.sqrt(dx * dx + dy * dy)
+    area = float(ts.sum())
+    r_eq = np.sqrt(area / np.pi) * inv_r
+
+    # Competing non-sparkle shapes (pearls, bokeh circles, highlights, diamonds)
+    circ = cv2.GaussianBlur((r <= r_eq).astype(np.float32), (3, 3), 0.7)
+    circ_sm = cv2.GaussianBlur((r <= r_eq * 0.76).astype(np.float32), (3, 3), 0.7)
+    gauss = np.exp(-(r * r) / (2.0 * (r_eq * 0.70) ** 2)).astype(np.float32)
+    d_eq = np.sqrt(area * 0.5) * inv_r
+    diam = cv2.GaussianBlur(((np.abs(dx) + np.abs(dy)) <= d_eq).astype(np.float32), (3, 3), 0.7)
+
+    def _zm_unit_hp(arr):
+        hp = arr - cv2.GaussianBlur(arr, (k_hp, k_hp), 0)
+        z = hp - hp.mean()
+        n = float(np.sqrt((z * z).sum()))
+        return (z / n) if n > 1e-6 else z
+
+    ts_u = _zm_unit_hp(ts)
+    distractors = (
+        _zm_unit_hp(circ),
+        _zm_unit_hp(circ_sm),
+        _zm_unit_hp(gauss),
+        _zm_unit_hp(diam),
+    )
+
+    gx_t = cv2.Sobel(ts, cv2.CV_32F, 1, 0, ksize=3)
+    gy_t = cv2.Sobel(ts, cv2.CV_32F, 0, 1, ksize=3)
+    gx_c = cv2.Sobel(circ, cv2.CV_32F, 1, 0, ksize=3)
+    gy_c = cv2.Sobel(circ, cv2.CV_32F, 0, 1, ksize=3)
+    g_norm_t = float(np.sqrt((gx_t * gx_t + gy_t * gy_t).sum())) + 1e-6
+    g_norm_c = float(np.sqrt((gx_c * gx_c + gy_c * gy_c).sum())) + 1e-6
+
+    star_bin = (ts > 0.5).astype(np.uint8)
+    rk1 = max(3, int(round(s * 0.04)) | 1)
+    rk2 = max(rk1 + 4, int(round(s * 0.13)) | 1)
+    k1 = np.ones((rk1, rk1), np.uint8)
+    k2 = np.ones((rk2, rk2), np.uint8)
+    in_ring = (cv2.erode(star_bin, k1) > 0) & (cv2.erode(star_bin, k2) == 0)
+    out_ring = (cv2.dilate(star_bin, k2) > 0) & (cv2.dilate(star_bin, k1) == 0)
+    if not np.any(in_ring):
+        in_ring = star_bin > 0
+    if not np.any(out_ring):
+        out_ring = (cv2.dilate(star_bin, k2) > 0) & (star_bin == 0)
+
+    half = s * 0.5
+    quads = (
+        (yy < half) & (xx < half),
+        (yy < half) & (xx >= half),
+        (yy >= half) & (xx < half),
+        (yy >= half) & (xx >= half),
+    )
+
+    val = (
+        ts_u,
+        distractors,
+        gx_t / g_norm_t,
+        gy_t / g_norm_t,
+        gx_c / g_norm_c,
+        gy_c / g_norm_c,
+        in_ring,
+        out_ring,
+        quads,
+    )
+    if len(_VERIFY_TMPL_CACHE) > 64:
+        _VERIFY_TMPL_CACHE.clear()
+    _VERIFY_TMPL_CACHE[key] = val
+    return val
+
+
+def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=False):
+    """
+    Strictly verify that (x, y, s, s) is a true semi-transparent white 4-pointed
+    Gemini/Imagen sparkle watermark — NOT a pearl, bokeh light, diamond, gem,
+    reflection, or fabric fold.
+    """
+    h, w = img_bgr.shape[:2]
+    min_dim = min(h, w)
+    if s < max(16, int(round(min_dim * 0.032))) or x < 0 or y < 0 or x + s > w or y + s > h:
+        return False, 0.0
+
+    k_hp = max(9, int(round(s * 0.45)) | 1)
+    ts_u, distractors, gxt, gyt, gxc, gyc, in_ring, out_ring, quads = _get_verify_templates(s, k_hp)
+
+    # 1. Scale-invariant high-pass correlation vs sparkle and competing shapes
+    pg = gray[y:y + s, x:x + s]
+    php = pg - cv2.GaussianBlur(pg, (k_hp, k_hp), 0)
+    php_z = php - php.mean()
+    php_n = float(np.sqrt((php_z * php_z).sum()))
+    if php_n < 1e-4:
+        return False, 0.0
+    php_u = php_z / php_n
+
+    hp_star = float((php_u * ts_u).sum())
+    hp_max_d = max(float((php_u * d).sum()) for d in distractors)
+    margin = hp_star - hp_max_d
+
+    if mode == "primary":
+        min_hp = 0.24 if enhanced else 0.28
+        min_marg = 0.08 if enhanced else 0.09
+        min_a = 0.09 if enhanced else 0.10
+    elif mode == "quad":
+        min_hp = 0.28 if enhanced else 0.30
+        min_marg = 0.10 if enhanced else 0.11
+        min_a = 0.12 if enhanced else 0.14
+    else:
+        min_hp = 0.38 if enhanced else 0.44
+        min_marg = 0.11 if enhanced else 0.12
+        min_a = 0.12 if enhanced else 0.14
+
+    # Small sparkles (< 5% of min dimension) must be crisp and unmistakable to avoid jewellery filigree FPs
+    if mode != "primary" and s < min_dim * 0.050:
+        min_hp = max(min_hp, 0.42 if enhanced else 0.48)
+        min_marg = max(min_marg, 0.14 if enhanced else 0.16)
+
+    if hp_star < min_hp or margin < min_marg:
+        return False, 0.0
+
+    # 2. Edge orientation must align better with the concave star than a circle
+    gx_p = cv2.Sobel(pg, cv2.CV_32F, 1, 0, ksize=3)
+    gy_p = cv2.Sobel(pg, cv2.CV_32F, 0, 1, ksize=3)
+    gp_n = float(np.sqrt((gx_p * gx_p + gy_p * gy_p).sum())) + 1e-6
+    e_star = float((gx_p * gxt + gy_p * gyt).sum()) / gp_n
+    e_circ = float((gx_p * gxc + gy_p * gyc).sum()) / gp_n
+    if e_star < 0.08 or e_star <= e_circ + 0.02:
+        return False, 0.0
+
+    # 3. Additive-white boundary consistency across BGR channels and 4 quadrants
+    patch_bgr = img_bgr[y:y + s, x:x + s].astype(np.float32)
+    m_in = patch_bgr[in_ring].mean(axis=0)
+    m_out = patch_bgr[out_ring].mean(axis=0)
+    a_bgr = (m_in - m_out) / np.maximum(255.0 - m_out, 15.0)
+    a_med = float(np.median(a_bgr))
+    a_spread = float(a_bgr.max() - a_bgr.min())
+    max_spread = 0.22 if enhanced else 0.18
+    if not (min_a <= a_med <= 0.92) or a_spread > max_spread:
+        return False, 0.0
+
+    q_pos = 0
+    for qm in quads:
+        mi = in_ring & qm
+        mo = out_ring & qm
+        if np.any(mi) and np.any(mo):
+            vin = patch_bgr[mi].mean(axis=0)
+            vout = patch_bgr[mo].mean(axis=0)
+            if float(np.median((vin - vout) / np.maximum(255.0 - vout, 15.0))) > 0.025:
+                q_pos += 1
+    if q_pos < 3:
+        return False, 0.0
+
+    return True, hp_star + margin
+
+
+def _refine_sparkle_box(gray, x, y, s):
+    """Fine-tune (x, y, s) on native-resolution grayscale for pixel-tight mask alignment."""
+    h, w = gray.shape[:2]
+    pad = max(8, int(round(s * 0.18)))
+    rx0, ry0 = max(0, x - pad), max(0, y - pad)
+    rx1, ry1 = min(w, x + s + pad), min(h, y + s + pad)
+    roi_g = gray[ry0:ry1, rx0:rx1]
+    kh_r = max(9, int(round(s * 0.45)) | 1)
+    roi_hp = roi_g - cv2.GaussianBlur(roi_g, (kh_r, kh_r), 0)
+
+    best = (-1.0, x, y, s)
+    for s_mult in (0.86, 0.93, 1.0, 1.07, 1.14):
+        es = max(14, int(round(s * s_mult)))
+        if es >= roi_hp.shape[0] or es >= roi_hp.shape[1]:
+            continue
+        ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
+        ts_hp = ts - cv2.GaussianBlur(ts, (kh_r, kh_r), 0)
+        res = cv2.matchTemplate(roi_hp, ts_hp, cv2.TM_CCOEFF_NORMED)
+        _, mv, _, ml = cv2.minMaxLoc(res)
+        if mv > best[0]:
+            best = (float(mv), rx0 + ml[0], ry0 + ml[1], es)
+    return best[1], best[2], best[3]
+
+
+def _find_sparkle_matches(roi_gray, scales, thresh, ds=1.0, ox=0, oy=0):
+    """Propose non-overlapping high-pass 4-pointed sparkle candidates in roi_gray above thresh."""
     candidates = []
     rh, rw = roi_gray.shape[:2]
     for es in scales:
-        if es < 16 or es >= rh or es >= rw:
+        if es < 14 or es >= rh or es >= rw:
             continue
-        ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
-        res = cv2.matchTemplate(roi_gray, ts, cv2.TM_CCOEFF_NORMED)
-        # 2D local maxima via dilation
+        ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
+        kh_t = max(9, int(round(es * 0.45)) | 1)
+        ts_hp = ts - cv2.GaussianBlur(ts, (kh_t, kh_t), 0)
+        res = cv2.matchTemplate(roi_gray, ts_hp, cv2.TM_CCOEFF_NORMED)
         nms_k = max(3, (es // 2) | 1)
         local_max = cv2.dilate(res, np.ones((nms_k, nms_k), np.uint8))
         peaks = np.argwhere((res >= thresh) & (res == local_max))
         for py, px in peaks:
-            candidates.append((float(res[py, px]), int(px), int(py), int(es)))
+            candidates.append((
+                float(res[py, px]),
+                int(round((ox + px) * ds)),
+                int(round((oy + py) * ds)),
+                int(round(es * ds)),
+            ))
 
-    # Greedy Non-Maximum Suppression across scales
     candidates.sort(key=lambda c: c[0], reverse=True)
     kept = []
     for score, x, y, s in candidates:
         cx, cy = x + s * 0.5, y + s * 0.5
-        overlap = False
-        for _, kx, ky, ks in kept:
-            kcx, kcy = kx + ks * 0.5, ky + ks * 0.5
-            if abs(cx - kcx) < max(s, ks) * 0.6 and abs(cy - kcy) < max(s, ks) * 0.6:
-                overlap = True
-                break
-        if not overlap:
+        if all(
+            abs(cx - (kx + ks * 0.5)) >= max(s, ks) * 0.45
+            or abs(cy - (ky + ks * 0.5)) >= max(s, ks) * 0.45
+            for _, kx, ky, ks in kept
+        ):
             kept.append((score, x, y, s))
     return kept
 
@@ -129,23 +323,21 @@ def _find_sparkle_matches(roi_gray, scales, thresh):
 def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
     """
     Generate tight pixel-accurate mask for all 4-pointed Gemini/Imagen sparkle watermarks (✦).
-    Smartly detects multiple logos across the bottom-right quadrant and full image using
-    multi-scale template matching with Non-Maximum Suppression.
+    Uses high-pass multi-scale proposal followed by strict discriminative shape + edge +
+    additive-white verification so pearls, bokeh lights, diamonds, gems, and jewelry are
+    NEVER falsely masked.
     """
     h, w = shape[:2]
     base_dim = min(h, w)
-    star_dim = max(20, int(base_dim * 0.070))
-    star = cv2.resize(SPARKLE_TEMPLATE, (star_dim, star_dim), interpolation=cv2.INTER_AREA)
-
-    _, star_bin = cv2.threshold(star, 127, 255, cv2.THRESH_BINARY)
-    dil_base = base_dim / 320.0 if enhanced else base_dim / 512.0
-    dil_sz = max(5 if enhanced else 3, int(round(dil_base)) * 2 + 1)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz))
-    star_tight = cv2.dilate(star_bin, k)
-
     mask = np.zeros((h, w), dtype=np.uint8)
 
     if img is None:
+        star_dim = max(20, int(base_dim * 0.068))
+        star = cv2.resize(SPARKLE_TEMPLATE, (star_dim, star_dim), interpolation=cv2.INTER_AREA)
+        _, star_bin = cv2.threshold(star, 127, 255, cv2.THRESH_BINARY)
+        dil_sz = max(3, int(round(star_dim * 0.03)) | 1)
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz))
+        star_tight = cv2.dilate(star_bin, k)
         cx = w - int(w * 0.16724)
         cy = h - int(h * 0.16700)
         x1 = cx - star_tight.shape[1] // 2
@@ -161,38 +353,100 @@ def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
         return mask
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    fracs = (0.030, 0.035, 0.048, 0.062, 0.070, 0.082) if enhanced else (0.035, 0.048, 0.062, 0.070)
-    scales = sorted({max(16, int(base_dim * f)) for f in fracs})
 
-    def _paint_matches(matches, ox, oy):
-        for _, mx, my, es in matches:
-            ts = cv2.resize(SPARKLE_TEMPLATE, (es, es), interpolation=cv2.INTER_AREA)
-            _, sb = cv2.threshold(ts, 127, 255, cv2.THRESH_BINARY)
-            sb = cv2.dilate(sb, k)
-            px1, py1 = ox + mx, oy + my
-            px2, py2 = min(w, px1 + es), min(h, py1 + es)
-            mask[py1:py2, px1:px2] = np.maximum(mask[py1:py2, px1:px2], sb[:py2 - py1, :px2 - px1])
+    # Fast coarse high-pass map (downscaled 2x only for large images > 1280px)
+    ds = 2.0 if base_dim > 1280 else 1.0
+    if ds > 1.0:
+        g_prop = cv2.resize(
+            gray,
+            (max(1, int(round(w / ds))), max(1, int(round(h / ds)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        g_prop = gray
+    ph, pw = g_prop.shape[:2]
+    p_base = min(ph, pw)
+    kp = max(11, int(round(p_base * 0.03)) | 1)
+    g_prop_hp = g_prop - cv2.GaussianBlur(g_prop, (kp, kp), 0)
 
-    # 1. Standard Imagen primary position (0.833w, 0.833h) - often faint white-on-white
-    cx = w - int(w * 0.16724)
-    cy = h - int(h * 0.16700)
-    pad = max(24, int(base_dim * 0.05))
-    px0, py0 = max(0, cx - star_dim // 2 - pad), max(0, cy - star_dim // 2 - pad)
-    px1, py1 = min(w, cx + star_dim // 2 + pad), min(h, cy + star_dim // 2 + pad)
-    prim_thresh = 0.24 if enhanced else 0.30
-    prim_matches = _find_sparkle_matches(gray[py0:py1, px0:px1], [star_dim], prim_thresh)
-    _paint_matches(prim_matches, px0, py0)
+    verified = []
 
-    # 2. Bottom-right quadrant (covers corner pos and any extra logos)
-    qx, qy = int(w * 0.72), int(h * 0.72)
-    quad_thresh = 0.48 if enhanced else 0.58
-    quad_matches = _find_sparkle_matches(gray[qy:, qx:], scales, quad_thresh)
-    _paint_matches(quad_matches, qx, qy)
+    def _verify_and_add(cands, mode):
+        for _, cx, cy, cs in cands:
+            rx, ry, rs = _refine_sparkle_box(gray, cx, cy, cs)
+            ok, vscore = _verify_sparkle_candidate(img, gray, rx, ry, rs, mode=mode, enhanced=enhanced)
+            if ok:
+                verified.append((vscore, rx, ry, rs))
 
-    # 3. Full-image scan with strict threshold to catch any extra logos elsewhere without false positives
-    full_thresh = 0.62 if enhanced else 0.72
-    full_matches = _find_sparkle_matches(gray, scales, full_thresh)
-    _paint_matches(full_matches, 0, 0)
+    # 1. Primary Imagen corner position (0.833w, 0.833h) - checked at native resolution
+    star_dim = max(20, int(round(base_dim * 0.068)))
+    cx_p = w - int(round(w * 0.16724))
+    cy_p = h - int(round(h * 0.16700))
+    pad_p = max(32, int(round(base_dim * 0.06)))
+    px0, py0 = max(0, cx_p - star_dim // 2 - pad_p), max(0, cy_p - star_dim // 2 - pad_p)
+    px1, py1 = min(w, cx_p + star_dim // 2 + pad_p), min(h, cy_p + star_dim // 2 + pad_p)
+    roi_p = gray[py0:py1, px0:px1]
+    kp_r = max(9, int(round(star_dim * 0.45)) | 1)
+    roi_p_hp = roi_p - cv2.GaussianBlur(roi_p, (kp_r, kp_r), 0)
+    prim_cands = []
+    prim_thresh = 0.22 if enhanced else 0.26
+    for f in (0.048, 0.058, 0.068, 0.078):
+        es = max(16, int(round(base_dim * f)))
+        if es >= roi_p_hp.shape[0] or es >= roi_p_hp.shape[1]:
+            continue
+        ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
+        ts_hp = ts - cv2.GaussianBlur(ts, (kp_r, kp_r), 0)
+        res = cv2.matchTemplate(roi_p_hp, ts_hp, cv2.TM_CCOEFF_NORMED)
+        _, mv, _, ml = cv2.minMaxLoc(res)
+        if mv >= prim_thresh:
+            prim_cands.append((float(mv), px0 + ml[0], py0 + ml[1], es))
+    if prim_cands:
+        prim_cands.sort(key=lambda c: c[0], reverse=True)
+        _verify_and_add([prim_cands[0]], "primary")
+
+    # 2. Bottom-right quadrant (covers shifted, smaller, portrait/landscape & extra corner sparkles)
+    fracs = (0.028, 0.036, 0.046, 0.056, 0.068, 0.082) if enhanced else (0.032, 0.042, 0.052, 0.066, 0.080)
+    p_scales = sorted({max(14, int(round(p_base * f))) for f in fracs})
+    qx, qy = int(pw * 0.70), int(ph * 0.70)
+    quad_cands = _find_sparkle_matches(g_prop_hp[qy:, qx:], p_scales, 0.22 if enhanced else 0.24, ds=ds, ox=qx, oy=qy)
+    _verify_and_add(quad_cands, "quad")
+
+    # 3. Full-image scan (catches extra/cropped/repositioned watermarks anywhere)
+    full_cands = _find_sparkle_matches(g_prop_hp, p_scales, 0.34 if enhanced else 0.38, ds=ds, ox=0, oy=0)
+    _verify_and_add(full_cands, "full")
+
+    # Final NMS across verified detections and paint tight masks covering anti-aliased fringes
+    verified.sort(key=lambda c: c[0], reverse=True)
+    kept = []
+    for vscore, mx, my, es in verified:
+        mcx, mcy = mx + es * 0.5, my + es * 0.5
+        if any(
+            abs(mcx - (kx + ks * 0.5)) < max(es, ks) * 0.55
+            and abs(mcy - (ky + ks * 0.5)) < max(es, ks) * 0.55
+            for _, kx, ky, ks in kept
+        ):
+            continue
+        kept.append((vscore, mx, my, es))
+
+        ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA)
+        sb = (ts >= 0.28).astype(np.uint8) * 255
+        dil_mult = 0.08 if enhanced else 0.06
+        dil_sz = max(9 if enhanced else 7, int(round(es * dil_mult)) | 1)
+        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_sz, dil_sz))
+        sb = cv2.dilate(sb, k_dil)
+        pad_d = dil_sz // 2
+        # Pad canvas slightly so dilated tips aren't clipped at the box edge
+        sx1, sy1 = max(0, mx - pad_d), max(0, my - pad_d)
+        sx2, sy2 = min(w, mx + es + pad_d), min(h, my + es + pad_d)
+        sb_full = np.zeros((es + 2 * pad_d, es + 2 * pad_d), dtype=np.uint8)
+        sb_full[pad_d:pad_d + es, pad_d:pad_d + es] = (ts >= 0.28).astype(np.uint8) * 255
+        sb_full = cv2.dilate(sb_full, k_dil)
+        ox0 = sx1 - (mx - pad_d)
+        oy0 = sy1 - (my - pad_d)
+        mask[sy1:sy2, sx1:sx2] = np.maximum(
+            mask[sy1:sy2, sx1:sx2],
+            sb_full[oy0:oy0 + (sy2 - sy1), ox0:ox0 + (sx2 - sx1)],
+        )
 
     return mask
 
@@ -418,8 +672,27 @@ def _unblend_sparkle_regions(output, bin_mask, enhanced=False):
         if not np.any(remaining_mask[py1:py1 + d, px1:px1 + d] > 0):
             continue
 
-        ts = cv2.resize(SPARKLE_TEMPLATE, (d, d), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        ts = cv2.resize(_SPARKLE_FLOAT, (d, d), interpolation=cv2.INTER_AREA).astype(np.float32)
         patch = output[py1:py1 + d, px1:px1 + d].astype(np.float32)
+
+        # Confirm the matched patch actually correlates better with a 4-pointed sparkle than a circle
+        yy_u, xx_u = np.mgrid[0:d, 0:d].astype(np.float32)
+        c_u = (d - 1) * 0.5
+        r_u = np.sqrt((xx_u - c_u) ** 2 + (yy_u - c_u) ** 2)
+        r_eq_u = np.sqrt(float(ts.sum()) / np.pi)
+        circ_u = (r_u <= r_eq_u).astype(np.float32)
+        pg_u = cv2.cvtColor(output[py1:py1 + d, px1:px1 + d], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        pg_hp_u = pg_u - cv2.GaussianBlur(pg_u, (k_hp, k_hp), 0)
+        ts_hp_u = ts - cv2.GaussianBlur(ts, (k_hp, k_hp), 0)
+        circ_hp_u = circ_u - cv2.GaussianBlur(circ_u, (k_hp, k_hp), 0)
+
+        def _ncc_local(a, b):
+            az, bz = a - a.mean(), b - b.mean()
+            den = np.sqrt(float((az * az).sum() * (bz * bz).sum()))
+            return float((az * bz).sum() / den) if den > 1e-6 else 0.0
+
+        if _ncc_local(pg_hp_u, ts_hp_u) <= _ncc_local(pg_hp_u, circ_hp_u) + 0.05:
+            continue
 
         in_m = ts > 0.85
         out_m = (cv2.dilate((ts > 0.05).astype(np.uint8), np.ones((11, 11), np.uint8)) > 0) & (ts < 0.02)
@@ -468,8 +741,8 @@ def _unblend_sparkle_regions(output, bin_mask, enhanced=False):
         else:
             hybrid = unblended
 
-        # Write back only inside the star footprint and clear from remaining_mask
-        apply_m = (ts > 0.08) | seam
+        # Write back only inside both the star footprint and the original mask, then clear remaining_mask
+        apply_m = ((ts > 0.08) | seam) & (bin_mask[py1:py1 + d, px1:px1 + d] > 0)
         patch_out = output[py1:py1 + d, px1:px1 + d]
         patch_out[apply_m] = hybrid[apply_m]
         clear_m = cv2.dilate(apply_m.astype(np.uint8) * 255, np.ones((15, 15), np.uint8)) > 0

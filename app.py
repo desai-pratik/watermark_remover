@@ -295,8 +295,11 @@ def upload_files():
 
 
 def _finalize_cleaned_item(item: dict, clean_path: Path, rel_clean: str, cleaned: np.ndarray) -> dict:
-    if clean_path.suffix.lower() == ".png":
+    suf = clean_path.suffix.lower()
+    if suf == ".png":
         cv2.imwrite(str(clean_path), cleaned, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    elif suf in (".jpg", ".jpeg"):
+        cv2.imwrite(str(clean_path), cleaned, [cv2.IMWRITE_JPEG_QUALITY, 98])
     else:
         cv2.imwrite(str(clean_path), cleaned)
     _safe_unlink(THUMBS_DIR / _thumb_name("cleaned", rel_clean))
