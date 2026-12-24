@@ -1199,18 +1199,18 @@
       let outCanvas = null;
 
       try {
-        // 1. Send <=1024px JPEG (~90-150 KB) with retry/backoff (server auto-retries enhanced if 0 px)
-        const detectBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1024, 0.88);
+        // 1. Send <=1600px JPEG (~450-650 KB) so small/faint corner sparkles stay crisp (server auto-retries enhanced)
+        const detectBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1600, 0.90);
         let detectResult = await fetchDetectMaskWithRetry(detectBlob, origW, origH, retry);
         if (!detectResult.ok) return detectResult;
 
         let clusters = detectResult.data.clusters || [];
         let effectiveEnhanced = !!retry || !!detectResult.data.autoEnhanced;
 
-        // 2. High-res fallback for large 2K/4K photos when 1024px preview missed a faint/small watermark
-        if (clusters.length === 0 && Math.max(origW, origH) > 1200) {
+        // 2. Higher-res fallback for very large (>2K) photos when 1600px preview found nothing
+        if (clusters.length === 0 && Math.max(origW, origH) > 2048) {
           if (onStatus) onStatus('Re-scanning at higher resolution...');
-          const hiBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 1600, 0.92);
+          const hiBlob = await makeScaledJpegBlob(origBitmap, origW, origH, 2048, 0.92);
           const hiResult = await fetchDetectMaskWithRetry(hiBlob, origW, origH, true);
           if (hiResult.ok && (hiResult.data.clusters || []).length > 0) {
             detectResult = hiResult;

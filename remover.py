@@ -113,12 +113,14 @@ def _get_verify_templates(s, k_hp):
     area = float(ts.sum())
     r_eq = np.sqrt(area / np.pi) * inv_r
 
-    # Competing non-sparkle shapes (pearls, bokeh circles, highlights, diamonds)
+    # Competing non-sparkle shapes (pearls, bokeh circles, highlights, diamonds, plus crosses)
     circ = cv2.GaussianBlur((r <= r_eq).astype(np.float32), (3, 3), 0.7)
     circ_sm = cv2.GaussianBlur((r <= r_eq * 0.76).astype(np.float32), (3, 3), 0.7)
     gauss = np.exp(-(r * r) / (2.0 * (r_eq * 0.70) ** 2)).astype(np.float32)
     d_eq = np.sqrt(area * 0.5) * inv_r
     diam = cv2.GaussianBlur(((np.abs(dx) + np.abs(dy)) <= d_eq).astype(np.float32), (3, 3), 0.7)
+    plus_mask = ((np.abs(dx) <= 0.16) & (np.abs(dy) <= 0.90)) | ((np.abs(dy) <= 0.16) & (np.abs(dx) <= 0.90))
+    plus = cv2.GaussianBlur(plus_mask.astype(np.float32), (3, 3), 0.7)
 
     def _zm_unit_hp(arr):
         hp = arr - cv2.GaussianBlur(arr, (k_hp, k_hp), 0)
@@ -132,6 +134,7 @@ def _get_verify_templates(s, k_hp):
         _zm_unit_hp(circ_sm),
         _zm_unit_hp(gauss),
         _zm_unit_hp(diam),
+        _zm_unit_hp(plus),
     )
 
     gx_t = cv2.Sobel(ts, cv2.CV_32F, 1, 0, ksize=3)
@@ -192,8 +195,12 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
     k_hp = max(9, int(round(s * 0.45)) | 1)
     ts_u, distractors, gxt, gyt, gxc, gyc, in_ring, out_ring, quads = _get_verify_templates(s, k_hp)
 
-    # 1. Scale-invariant high-pass correlation vs sparkle and competing shapes
-    pg = gray[y:y + s, x:x + s]
+    # 1. Scale-proportional light pre-smoothing suppresses fabric weave/grain (e.g. linen, velvet)
+    #    while keeping the 4-pointed sparkle crisp and intact.
+    pg_raw = gray[y:y + s, x:x + s]
+    sig = max(0.8, s * 0.02)
+    ks = max(3, int(round(sig * 4.0)) | 1)
+    pg = cv2.GaussianBlur(pg_raw, (ks, ks), sig)
     php = pg - cv2.GaussianBlur(pg, (k_hp, k_hp), 0)
     php_z = php - php.mean()
     php_n = float(np.sqrt((php_z * php_z).sum()))
@@ -206,22 +213,22 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
     margin = hp_star - hp_max_d
 
     if mode == "primary":
-        min_hp = 0.24 if enhanced else 0.28
-        min_marg = 0.08 if enhanced else 0.09
+        min_hp = 0.28 if enhanced else 0.34
+        min_marg = 0.08 if enhanced else 0.10
         min_a = 0.09 if enhanced else 0.10
     elif mode == "quad":
-        min_hp = 0.28 if enhanced else 0.30
+        min_hp = 0.34 if enhanced else 0.38
         min_marg = 0.10 if enhanced else 0.11
         min_a = 0.12 if enhanced else 0.14
     else:
-        min_hp = 0.38 if enhanced else 0.44
+        min_hp = 0.42 if enhanced else 0.48
         min_marg = 0.11 if enhanced else 0.12
         min_a = 0.12 if enhanced else 0.14
 
     # Small sparkles (< 5% of min dimension) must be crisp and unmistakable to avoid jewellery filigree FPs
     if mode != "primary" and s < min_dim * 0.050:
-        min_hp = max(min_hp, 0.42 if enhanced else 0.48)
-        min_marg = max(min_marg, 0.14 if enhanced else 0.16)
+        min_hp = max(min_hp, 0.46 if enhanced else 0.50)
+        min_marg = max(min_marg, 0.10 if enhanced else 0.11)
 
     if hp_star < min_hp or margin < min_marg:
         return False, 0.0
@@ -232,7 +239,7 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
     gp_n = float(np.sqrt((gx_p * gx_p + gy_p * gy_p).sum())) + 1e-6
     e_star = float((gx_p * gxt + gy_p * gyt).sum()) / gp_n
     e_circ = float((gx_p * gxc + gy_p * gyc).sum()) / gp_n
-    if e_star < 0.08 or e_star <= e_circ + 0.02:
+    if e_star < 0.14 or e_star <= e_circ + 0.04:
         return False, 0.0
 
     # 3. Additive-white boundary consistency across BGR channels and 4 quadrants
@@ -262,17 +269,20 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
 
 
 def _refine_sparkle_box(gray, x, y, s):
-    """Fine-tune (x, y, s) on native-resolution grayscale for pixel-tight mask alignment."""
+    """Fine-tune (x, y, s) on lightly smoothed native grayscale for pixel-tight mask alignment."""
     h, w = gray.shape[:2]
     pad = max(8, int(round(s * 0.18)))
     rx0, ry0 = max(0, x - pad), max(0, y - pad)
     rx1, ry1 = min(w, x + s + pad), min(h, y + s + pad)
     roi_g = gray[ry0:ry1, rx0:rx1]
+    sig = max(0.8, s * 0.02)
+    ks = max(3, int(round(sig * 4.0)) | 1)
+    roi_s = cv2.GaussianBlur(roi_g, (ks, ks), sig)
     kh_r = max(9, int(round(s * 0.45)) | 1)
-    roi_hp = roi_g - cv2.GaussianBlur(roi_g, (kh_r, kh_r), 0)
+    roi_hp = roi_s - cv2.GaussianBlur(roi_s, (kh_r, kh_r), 0)
 
     best = (-1.0, x, y, s)
-    for s_mult in (0.86, 0.93, 1.0, 1.07, 1.14):
+    for s_mult in (0.88, 0.92, 0.96, 1.00, 1.04, 1.08, 1.12):
         es = max(14, int(round(s * s_mult)))
         if es >= roi_hp.shape[0] or es >= roi_hp.shape[1]:
             continue
@@ -366,8 +376,12 @@ def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
         g_prop = gray
     ph, pw = g_prop.shape[:2]
     p_base = min(ph, pw)
+    # Light pre-smooth suppresses fine fabric weave (linen/silk/velvet) during coarse proposal
+    sig_p = max(0.8, p_base * 0.0012)
+    ks_p = max(3, int(round(sig_p * 4.0)) | 1)
+    g_prop_s = cv2.GaussianBlur(g_prop, (ks_p, ks_p), sig_p)
     kp = max(11, int(round(p_base * 0.03)) | 1)
-    g_prop_hp = g_prop - cv2.GaussianBlur(g_prop, (kp, kp), 0)
+    g_prop_hp = g_prop_s - cv2.GaussianBlur(g_prop_s, (kp, kp), 0)
 
     verified = []
 
@@ -386,10 +400,13 @@ def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
     px0, py0 = max(0, cx_p - star_dim // 2 - pad_p), max(0, cy_p - star_dim // 2 - pad_p)
     px1, py1 = min(w, cx_p + star_dim // 2 + pad_p), min(h, cy_p + star_dim // 2 + pad_p)
     roi_p = gray[py0:py1, px0:px1]
+    sig_pr = max(0.8, star_dim * 0.02)
+    ks_pr = max(3, int(round(sig_pr * 4.0)) | 1)
+    roi_p_s = cv2.GaussianBlur(roi_p, (ks_pr, ks_pr), sig_pr)
     kp_r = max(9, int(round(star_dim * 0.45)) | 1)
-    roi_p_hp = roi_p - cv2.GaussianBlur(roi_p, (kp_r, kp_r), 0)
+    roi_p_hp = roi_p_s - cv2.GaussianBlur(roi_p_s, (kp_r, kp_r), 0)
     prim_cands = []
-    prim_thresh = 0.22 if enhanced else 0.26
+    prim_thresh = 0.26 if enhanced else 0.30
     for f in (0.048, 0.058, 0.068, 0.078):
         es = max(16, int(round(base_dim * f)))
         if es >= roi_p_hp.shape[0] or es >= roi_p_hp.shape[1]:
