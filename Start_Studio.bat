@@ -1,5 +1,5 @@
 @echo off
-title Watermark Remover Studio
+title Images Editor Studio
 cd /d "%~dp0"
 
 set "PY=%LocalAppData%\Programs\Python\Python312\python.exe"

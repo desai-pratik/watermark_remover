@@ -1,4 +1,4 @@
-# Gemini Watermark Remover Studio
+# Images Editor Studio
 
 Removes Google Gemini / Imagen sparkle watermarks, logos, date stamps, and text overlays from images using structure-preserving Navier-Stokes inpainting and seamless micro-texture synthesis.
 

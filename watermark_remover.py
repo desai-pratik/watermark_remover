@@ -1,5 +1,5 @@
 """
-Bulk Image Logo & Watermark Remover - Non-Destructive High Precision
+Bulk Image Logo & Images Editor Studio - Non-Destructive High Precision
 Removes logos and ✦ sparkle watermarks without altering or blurring the background behind them.
 """
 
@@ -53,7 +53,7 @@ def make_thumbnail(img_bgr, size=130):
 class WatermarkRemoverApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("✦  Bulk Image Logo & Watermark Remover (Clean Background)")
+        self.title("✦  Bulk Image Logo & Images Editor Studio (Clean Background)")
         self.geometry("980x700")
         self.minsize(800, 560)
         self.configure(bg="#181825")
@@ -71,7 +71,7 @@ class WatermarkRemoverApp(tk.Tk):
 
         tk.Label(
             header,
-            text="✦  Bulk Image Logo & Watermark Remover",
+            text="✦  Bulk Image Logo & Images Editor Studio",
             bg="#181825",
             fg="#cba6f7",
             font=("Segoe UI", 18, "bold")

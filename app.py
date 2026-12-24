@@ -848,7 +848,7 @@ def main():
     headless = os.environ.get("HEADLESS") == "1" or bool(os.environ.get("SPACE_ID"))
     url = f"http://{host}:{port}"
     print(f"\n" + "=" * 60)
-    print(f"  Gemini Watermark Remover Studio (AI Generative Erase)")
+    print(f"  Images Editor Studio (AI Generative Erase)")
     print(f"  Running at: {url}")
     print(f"=" * 60 + "\n")
 
