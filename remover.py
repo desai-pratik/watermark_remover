@@ -164,6 +164,11 @@ def _get_verify_templates(s, k_hp):
         (yy >= half) & (xx >= half),
     )
 
+    mag_t = np.sqrt(gx_t * gx_t + gy_t * gy_t)
+    edge_m = mag_t > 0.25 * float(mag_t.max())
+    nx = gx_t / np.maximum(mag_t, 1e-6)
+    ny = gy_t / np.maximum(mag_t, 1e-6)
+
     val = (
         ts_u,
         distractors,
@@ -174,6 +179,9 @@ def _get_verify_templates(s, k_hp):
         in_ring,
         out_ring,
         quads,
+        edge_m,
+        nx,
+        ny,
     )
     if len(_VERIFY_TMPL_CACHE) > 64:
         _VERIFY_TMPL_CACHE.clear()
@@ -193,7 +201,7 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
         return False, 0.0
 
     k_hp = max(9, int(round(s * 0.45)) | 1)
-    ts_u, distractors, gxt, gyt, gxc, gyc, in_ring, out_ring, quads = _get_verify_templates(s, k_hp)
+    ts_u, distractors, gxt, gyt, gxc, gyc, in_ring, out_ring, quads, edge_m, nx, ny = _get_verify_templates(s, k_hp)
 
     # 1. Scale-proportional light pre-smoothing suppresses fabric weave/grain (e.g. linen, velvet)
     #    while keeping the 4-pointed sparkle crisp and intact.
@@ -209,8 +217,52 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
     php_u = php_z / php_n
 
     hp_star = float((php_u * ts_u).sum())
+    hp_circ = float((php_u * distractors[0]).sum())
     hp_max_d = max(float((php_u * d).sum()) for d in distractors)
     margin = hp_star - hp_max_d
+
+    # Precompute edge orientation & alpha consistency (reused by both main and anchor checks)
+    gx_p = cv2.Sobel(pg, cv2.CV_32F, 1, 0, ksize=3)
+    gy_p = cv2.Sobel(pg, cv2.CV_32F, 0, 1, ksize=3)
+    gp_n = float(np.sqrt((gx_p * gx_p + gy_p * gy_p).sum())) + 1e-6
+    e_star = float((gx_p * gxt + gy_p * gyt).sum()) / gp_n
+    e_circ = float((gx_p * gxc + gy_p * gyc).sum()) / gp_n
+
+    patch_bgr = img_bgr[y:y + s, x:x + s].astype(np.float32)
+    m_in = patch_bgr[in_ring].mean(axis=0)
+    m_out = patch_bgr[out_ring].mean(axis=0)
+    a_bgr = (m_in - m_out) / np.maximum(255.0 - m_out, 15.0)
+    a_med = float(np.median(a_bgr))
+    a_spread = float(a_bgr.max() - a_bgr.min())
+
+    q_alphas = []
+    for qm in quads:
+        mi = in_ring & qm
+        mo = out_ring & qm
+        if np.any(mi) and np.any(mo):
+            vin = patch_bgr[mi].mean(axis=0)
+            vout = patch_bgr[mo].mean(axis=0)
+            q_alphas.append(float(np.median((vin - vout) / np.maximum(255.0 - vout, 15.0))))
+    q_pos = sum(1 for a in q_alphas if a > 0.025)
+
+    # Exact pure-white alpha-blend fallback at known Gemini/Imagen corner anchors (e.g. split white stand)
+    if mode == "primary" and len(q_alphas) == 4 and np.any(edge_m):
+        proj = (gx_p * nx + gy_p * ny)
+        b_frac = float((proj[edge_m] > 0).mean())
+        q_gpos = sum(1 for qm in quads if np.any(edge_m & qm) and float(proj[edge_m & qm].mean()) > 0.5)
+        if (
+            hp_star >= 0.20
+            and hp_star > hp_circ + 0.10
+            and e_star >= 0.12
+            and e_star > e_circ + 0.06
+            and b_frac >= 0.68
+            and q_gpos == 4
+            and 0.15 <= a_med <= 0.90
+            and a_spread <= 0.09
+            and min(q_alphas) >= 0.10
+            and (max(q_alphas) - min(q_alphas)) <= 0.22
+        ):
+            return True, hp_star + max(margin, 0.0) + 0.25
 
     if mode == "primary":
         min_hp = 0.28 if enhanced else 0.34
@@ -230,39 +282,16 @@ def _verify_sparkle_candidate(img_bgr, gray, x, y, s, mode="full", enhanced=Fals
         min_hp = max(min_hp, 0.46 if enhanced else 0.50)
         min_marg = max(min_marg, 0.10 if enhanced else 0.11)
 
-    if hp_star < min_hp or margin < min_marg:
-        return False, 0.0
-
-    # 2. Edge orientation must align better with the concave star than a circle
-    gx_p = cv2.Sobel(pg, cv2.CV_32F, 1, 0, ksize=3)
-    gy_p = cv2.Sobel(pg, cv2.CV_32F, 0, 1, ksize=3)
-    gp_n = float(np.sqrt((gx_p * gx_p + gy_p * gy_p).sum())) + 1e-6
-    e_star = float((gx_p * gxt + gy_p * gyt).sum()) / gp_n
-    e_circ = float((gx_p * gxc + gy_p * gyc).sum()) / gp_n
-    if e_star < 0.14 or e_star <= e_circ + 0.04:
-        return False, 0.0
-
-    # 3. Additive-white boundary consistency across BGR channels and 4 quadrants
-    patch_bgr = img_bgr[y:y + s, x:x + s].astype(np.float32)
-    m_in = patch_bgr[in_ring].mean(axis=0)
-    m_out = patch_bgr[out_ring].mean(axis=0)
-    a_bgr = (m_in - m_out) / np.maximum(255.0 - m_out, 15.0)
-    a_med = float(np.median(a_bgr))
-    a_spread = float(a_bgr.max() - a_bgr.min())
     max_spread = 0.22 if enhanced else 0.18
-    if not (min_a <= a_med <= 0.92) or a_spread > max_spread:
-        return False, 0.0
-
-    q_pos = 0
-    for qm in quads:
-        mi = in_ring & qm
-        mo = out_ring & qm
-        if np.any(mi) and np.any(mo):
-            vin = patch_bgr[mi].mean(axis=0)
-            vout = patch_bgr[mo].mean(axis=0)
-            if float(np.median((vin - vout) / np.maximum(255.0 - vout, 15.0))) > 0.025:
-                q_pos += 1
-    if q_pos < 3:
+    if (
+        hp_star < min_hp
+        or margin < min_marg
+        or e_star < 0.14
+        or e_star <= e_circ + 0.04
+        or not (min_a <= a_med <= 0.92)
+        or a_spread > max_spread
+        or q_pos < 3
+    ):
         return False, 0.0
 
     return True, hp_star + margin
@@ -392,34 +421,43 @@ def gemini_mask(shape, img=None, has_ai_badge=False, enhanced=False):
             if ok:
                 verified.append((vscore, rx, ry, rs))
 
-    # 1. Primary Imagen corner position (0.833w, 0.833h) - checked at native resolution
-    star_dim = max(20, int(round(base_dim * 0.068)))
-    cx_p = w - int(round(w * 0.16724))
-    cy_p = h - int(round(h * 0.16700))
-    pad_p = max(32, int(round(base_dim * 0.06)))
-    px0, py0 = max(0, cx_p - star_dim // 2 - pad_p), max(0, cy_p - star_dim // 2 - pad_p)
-    px1, py1 = min(w, cx_p + star_dim // 2 + pad_p), min(h, cy_p + star_dim // 2 + pad_p)
-    roi_p = gray[py0:py1, px0:px1]
-    sig_pr = max(0.8, star_dim * 0.02)
-    ks_pr = max(3, int(round(sig_pr * 4.0)) | 1)
-    roi_p_s = cv2.GaussianBlur(roi_p, (ks_pr, ks_pr), sig_pr)
-    kp_r = max(9, int(round(star_dim * 0.45)) | 1)
-    roi_p_hp = roi_p_s - cv2.GaussianBlur(roi_p_s, (kp_r, kp_r), 0)
-    prim_cands = []
-    prim_thresh = 0.26 if enhanced else 0.30
-    for f in (0.048, 0.058, 0.068, 0.078):
-        es = max(16, int(round(base_dim * f)))
-        if es >= roi_p_hp.shape[0] or es >= roi_p_hp.shape[1]:
+    # 1. Known Gemini/Imagen corner anchors checked independently at native resolution:
+    #    - (0.833w, 0.833h): standard Imagen watermark (~0.062-0.068 * min_dim)
+    #    - (0.945w, 0.945h): smaller Gemini corner watermark (~0.042-0.048 * min_dim)
+    anchors = (
+        (0.16724, 0.16700, 0.068, (0.056, 0.062, 0.068, 0.074)),
+        (0.05450, 0.05450, 0.046, (0.038, 0.042, 0.046, 0.052)),
+    )
+    prim_thresh = 0.19 if enhanced else 0.21
+    for off_x, off_y, ref_frac, anchor_fracs in anchors:
+        star_dim = max(18, int(round(base_dim * ref_frac)))
+        cx_a = w - int(round(w * off_x))
+        cy_a = h - int(round(h * off_y))
+        pad_a = max(18, int(round(base_dim * 0.025)))
+        ax0, ay0 = max(0, cx_a - star_dim // 2 - pad_a), max(0, cy_a - star_dim // 2 - pad_a)
+        ax1, ay1 = min(w, cx_a + star_dim // 2 + pad_a), min(h, cy_a + star_dim // 2 + pad_a)
+        if ax1 - ax0 < 24 or ay1 - ay0 < 24:
             continue
-        ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
-        ts_hp = ts - cv2.GaussianBlur(ts, (kp_r, kp_r), 0)
-        res = cv2.matchTemplate(roi_p_hp, ts_hp, cv2.TM_CCOEFF_NORMED)
-        _, mv, _, ml = cv2.minMaxLoc(res)
-        if mv >= prim_thresh:
-            prim_cands.append((float(mv), px0 + ml[0], py0 + ml[1], es))
-    if prim_cands:
-        prim_cands.sort(key=lambda c: c[0], reverse=True)
-        _verify_and_add([prim_cands[0]], "primary")
+        roi_a = gray[ay0:ay1, ax0:ax1]
+        sig_a = max(0.8, star_dim * 0.02)
+        ks_a = max(3, int(round(sig_a * 4.0)) | 1)
+        ka_r = max(9, int(round(star_dim * 0.45)) | 1)
+        roi_as = cv2.GaussianBlur(roi_a, (ks_a, ks_a), sig_a)
+        roi_a_hp = roi_as - cv2.GaussianBlur(roi_as, (ka_r, ka_r), 0)
+        a_cands = []
+        for f in anchor_fracs:
+            es = max(16, int(round(base_dim * f)))
+            if es >= roi_a_hp.shape[0] or es >= roi_a_hp.shape[1]:
+                continue
+            ts = cv2.resize(_SPARKLE_FLOAT, (es, es), interpolation=cv2.INTER_AREA).astype(np.float32)
+            ts_hp = ts - cv2.GaussianBlur(ts, (ka_r, ka_r), 0)
+            res = cv2.matchTemplate(roi_a_hp, ts_hp, cv2.TM_CCOEFF_NORMED)
+            _, mv, _, ml = cv2.minMaxLoc(res)
+            if mv >= prim_thresh:
+                a_cands.append((float(mv), ax0 + ml[0], ay0 + ml[1], es))
+        if a_cands:
+            a_cands.sort(key=lambda c: c[0], reverse=True)
+            _verify_and_add(a_cands, "primary")
 
     # 2. Bottom-right quadrant (covers shifted, smaller, portrait/landscape & extra corner sparkles)
     fracs = (0.028, 0.036, 0.046, 0.056, 0.068, 0.082) if enhanced else (0.032, 0.042, 0.052, 0.066, 0.080)
