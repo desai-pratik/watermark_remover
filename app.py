@@ -770,6 +770,13 @@ def api_collab():
         _place(img_a, gap, gap, half_w, inner_h, zoom_a, pan_x_a, pan_y_a)
         _place(img_b, gap * 2 + half_w, gap, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
         _place(img_c, gap * 2 + half_w, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
+    elif layout == "grid_3_right":
+        half_w = (cw - gap * 3) // 2
+        inner_h = ch - gap * 2
+        half_h = (ch - gap * 3) // 2
+        _place(img_a, gap * 2 + half_w, gap, half_w, inner_h, zoom_a, pan_x_a, pan_y_a)
+        _place(img_b, gap, gap, half_w, half_h, zoom_b, pan_x_b, pan_y_b)
+        _place(img_c, gap, gap * 2 + half_h, half_w, half_h, zoom_c, pan_x_c, pan_y_c)
     elif layout == "grid_3_top":
         inner_w = cw - gap * 2
         half_w = (cw - gap * 3) // 2
