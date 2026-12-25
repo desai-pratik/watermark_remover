@@ -7,6 +7,7 @@ Run:
 import contextlib
 import gc
 import io
+import json
 import os
 import re
 import shutil
@@ -706,14 +707,30 @@ def api_collab():
     img_a, img_b, img_c, img_d = imgs
     (zoom_a, pan_x_a, pan_y_a), (zoom_b, pan_x_b, pan_y_b), (zoom_c, pan_x_c, pan_y_c), (zoom_d, pan_x_d, pan_y_d) = transforms
 
-    aspect_sizes = {
-        "1:1": (1200, 1200),
-        "4:5": (1080, 1350),
-        "3:4": (1080, 1440),
-        "2:3": (1000, 1500),
-        "A4": (1240, 1754),
-        "16:9": (1600, 900),
-        "9:16": (1080, 1920),
+    resolution = (request.form.get("resolution", "1080p") or "1080p").strip().lower()
+    if resolution not in ("1080p", "2k", "4k"):
+        resolution = "1080p"
+
+    fmt = (request.form.get("format", "jpg") or "jpg").strip().lower()
+    if fmt == "jpeg":
+        fmt = "jpg"
+    if fmt not in ("jpg", "png", "webp"):
+        fmt = "jpg"
+
+    try:
+        quality = int(round(float(request.form.get("quality", "95") or 95)))
+    except ValueError:
+        quality = 95
+    quality = max(50, min(100, quality))
+
+    aspect_res_sizes = {
+        "1:1": {"1080p": (1080, 1080), "2k": (2048, 2048), "4k": (3840, 3840)},
+        "4:5": {"1080p": (1080, 1350), "2k": (1638, 2048), "4k": (3072, 3840)},
+        "3:4": {"1080p": (1080, 1440), "2k": (1536, 2048), "4k": (2880, 3840)},
+        "2:3": {"1080p": (1080, 1620), "2k": (1365, 2048), "4k": (2560, 3840)},
+        "A4": {"1080p": (1240, 1754), "2k": (1754, 2480), "4k": (2480, 3508)},
+        "16:9": {"1080p": (1920, 1080), "2k": (2560, 1440), "4k": (3840, 2160)},
+        "9:16": {"1080p": (1080, 1920), "2k": (1440, 2560), "4k": (2160, 3840)},
     }
     if aspect == "custom":
         try:
@@ -724,7 +741,7 @@ def api_collab():
         cw = max(200, min(8000, raw_w))
         ch = max(200, min(8000, raw_h))
     else:
-        cw, ch = aspect_sizes.get(aspect, (1200, 1200))
+        cw, ch = aspect_res_sizes.get(aspect, aspect_res_sizes["1:1"])[resolution]
     gap = max(0, int(round(gap * (cw / 1200.0))))
     if is_preview:
         scale_p = 640.0 / max(cw, ch)
@@ -849,10 +866,18 @@ def api_collab():
                 draw.line([(bbox[0], uy), (bbox[2], uy)], fill=t_col, width=max(2, t_size // 16))
         canvas = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
-    ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    if fmt == "png":
+        ok, buf = cv2.imencode(".png", canvas, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+        mime, ext = "image/png", "png"
+    elif fmt == "webp":
+        ok, buf = cv2.imencode(".webp", canvas, [cv2.IMWRITE_WEBP_QUALITY, quality])
+        mime, ext = "image/webp", "webp"
+    else:
+        ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        mime, ext = "image/jpeg", "jpg"
     if not ok:
         return jsonify({"error": "Failed to encode composite"}), 500
-    return send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg", download_name="jewellery_collab.jpg")
+    return send_file(io.BytesIO(buf.tobytes()), mimetype=mime, download_name=f"jewellery_collab.{ext}")
 
 
 def main():

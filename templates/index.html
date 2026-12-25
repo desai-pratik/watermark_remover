@@ -2343,6 +2343,39 @@
               </div>
             </div>
 
+            <div class="space-y-3 border-t border-zinc-800/80 pt-3 text-xs">
+              <div class="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label class="block text-zinc-400 mb-1 font-medium">Format</label>
+                  <select id="collabFormat" onchange="syncCollabExportUI(); pushCollabHistory();"
+                    class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-zinc-100 outline-none focus:border-indigo-500">
+                    <option value="jpg">JPG</option>
+                    <option value="png">PNG (Lossless)</option>
+                    <option value="webp">WebP</option>
+                  </select>
+                </div>
+                <div id="collabResolutionWrap">
+                  <label class="block text-zinc-400 mb-1 font-medium">Resolution</label>
+                  <select id="collabResolution" onchange="syncCollabExportUI(); pushCollabHistory();"
+                    class="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-zinc-100 outline-none focus:border-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed">
+                    <option value="1080p">1080p (Full HD)</option>
+                    <option value="2k">2K (High)</option>
+                    <option value="4k">4K (Ultra)</option>
+                  </select>
+                </div>
+              </div>
+              <div id="collabQualityWrap">
+                <div class="flex items-center justify-between mb-1">
+                  <label class="text-zinc-400 font-medium">Quality</label>
+                  <span id="collabQualityVal" class="text-indigo-300 font-semibold">95%</span>
+                </div>
+                <input id="collabQuality" type="range" min="50" max="100" value="95"
+                  oninput="syncCollabExportUI()" onchange="pushCollabHistory()"
+                  class="w-full accent-indigo-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+              </div>
+              <p class="text-[11px] text-zinc-500">Resolution applies to the entire collab (all photos combined).</p>
+            </div>
+
             <button type="button" onclick="saveCollabSettings()"
               class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">
               Save Settings
@@ -2412,7 +2445,7 @@
           </div>
           <button id="collabGenerateBtn" type="button" onclick="generateCollab(false)"
             class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition shadow-lg shadow-indigo-500/20">
-            Download Collab JPG
+            Download Collab JPG (1080×1080)
           </button>
         </div>
       </div>
@@ -2505,6 +2538,9 @@
         customH: document.getElementById('collabCustomH').value,
         bgColor: document.getElementById('collabBgColor').value,
         gap: document.getElementById('collabGap').value,
+        format: document.getElementById('collabFormat').value,
+        resolution: document.getElementById('collabResolution').value,
+        quality: document.getElementById('collabQuality').value,
         texts: _collabTexts.map((t) => ({ ...t })),
         selectedTextId: _selectedTextId,
       };
@@ -2513,6 +2549,7 @@
     function _snapshotsEqual(a, b) {
       if (!a || !b) return false;
       if (a.layout !== b.layout || a.aspect !== b.aspect || String(a.customW) !== String(b.customW) || String(a.customH) !== String(b.customH) || a.bgColor !== b.bgColor || String(a.gap) !== String(b.gap)) return false;
+      if (a.format !== b.format || a.resolution !== b.resolution || String(a.quality) !== String(b.quality)) return false;
       if (a.selectedTextId !== b.selectedTextId) return false;
       for (const s of ['A', 'B', 'C', 'D']) {
         if (a.files[s] !== b.files[s] || a.imgs[s] !== b.imgs[s]) return false;
@@ -2583,8 +2620,12 @@
         document.getElementById('collabBgColor').value = snap.bgColor;
         document.getElementById('collabGap').value = snap.gap;
         document.getElementById('collabGapVal').textContent = snap.gap;
+        document.getElementById('collabFormat').value = snap.format || 'jpg';
+        document.getElementById('collabResolution').value = snap.resolution || '1080p';
+        document.getElementById('collabQuality').value = snap.quality !== undefined ? snap.quality : 95;
         selectCollabAspect(snap.aspect, true);
         selectCollabLayout(snap.layout, true);
+        syncCollabExportUI();
         _syncCollabThumbUI();
         syncCanvaTextToolbar();
         renderCollabCanvas();
@@ -2625,8 +2666,12 @@
         document.getElementById('collabBgColor').value = '#f5f0e8';
         document.getElementById('collabGap').value = 16;
         document.getElementById('collabGapVal').textContent = '16';
+        document.getElementById('collabFormat').value = 'jpg';
+        document.getElementById('collabResolution').value = '1080p';
+        document.getElementById('collabQuality').value = 95;
         selectCollabAspect('1:1', true);
         selectCollabLayout('side_by_side', true);
+        syncCollabExportUI();
         _syncCollabThumbUI();
         syncCanvaTextToolbar();
         renderCollabCanvas();
@@ -2652,22 +2697,45 @@
     function _getCollabExportSize() {
       const aspect = document.getElementById('collabAspect').value;
       if (aspect === 'custom') return _getCollabCustomSize();
+      const resEl = document.getElementById('collabResolution');
+      const res = (resEl && resEl.value) || '1080p';
       const map = {
-        '1:1': [1200, 1200],
-        '4:5': [1080, 1350],
-        '3:4': [1080, 1440],
-        '2:3': [1000, 1500],
-        'A4': [1240, 1754],
-        '16:9': [1600, 900],
-        '9:16': [1080, 1920],
+        '1:1': { '1080p': [1080, 1080], '2k': [2048, 2048], '4k': [3840, 3840] },
+        '4:5': { '1080p': [1080, 1350], '2k': [1638, 2048], '4k': [3072, 3840] },
+        '3:4': { '1080p': [1080, 1440], '2k': [1536, 2048], '4k': [2880, 3840] },
+        '2:3': { '1080p': [1080, 1620], '2k': [1365, 2048], '4k': [2560, 3840] },
+        'A4': { '1080p': [1240, 1754], '2k': [1754, 2480], '4k': [2480, 3508] },
+        '16:9': { '1080p': [1920, 1080], '2k': [2560, 1440], '4k': [3840, 2160] },
+        '9:16': { '1080p': [1080, 1920], '2k': [1440, 2560], '4k': [2160, 3840] },
       };
-      return map[aspect] || [1200, 1200];
+      return (map[aspect] || map['1:1'])[res] || [1080, 1080];
+    }
+
+    function syncCollabExportUI() {
+      const aspect = document.getElementById('collabAspect').value;
+      const fmtEl = document.getElementById('collabFormat');
+      const resEl = document.getElementById('collabResolution');
+      const qEl = document.getElementById('collabQuality');
+      const qVal = document.getElementById('collabQualityVal');
+      const btn = document.getElementById('collabGenerateBtn');
+      const fmt = (fmtEl && fmtEl.value) || 'jpg';
+      const isPng = fmt === 'png';
+      const isCustom = aspect === 'custom';
+      if (resEl) resEl.disabled = isCustom;
+      if (qEl) qEl.disabled = isPng;
+      if (qVal) qVal.textContent = isPng ? 'Lossless' : `${qEl.value}%`;
+      const [ew, eh] = _getCollabExportSize();
+      const label = fmt === 'webp' ? 'WebP' : fmt.toUpperCase();
+      if (btn && !btn.disabled) {
+        btn.textContent = `Download Collab ${label} (${ew}×${eh})`;
+      }
     }
 
     function onCollabCustomSizeInput() {
       if (document.getElementById('collabAspect').value !== 'custom') {
         selectCollabAspect('custom', true);
       }
+      syncCollabExportUI();
       scheduleLivePreview();
     }
 
@@ -2682,6 +2750,7 @@
         btn.classList.toggle('border-zinc-700', !active);
         btn.classList.toggle('bg-zinc-900', !active);
       });
+      syncCollabExportUI();
       scheduleLivePreview();
       if (!silent) pushCollabHistory();
     }
@@ -2713,6 +2782,9 @@
         customH: document.getElementById('collabCustomH').value,
         bgColor: document.getElementById('collabBgColor').value,
         gap: document.getElementById('collabGap').value,
+        format: document.getElementById('collabFormat').value,
+        resolution: document.getElementById('collabResolution').value,
+        quality: document.getElementById('collabQuality').value,
         texts: _collabTexts,
       };
       localStorage.setItem('collab_studio_settings', JSON.stringify(settings));
@@ -2727,8 +2799,12 @@
         const s = JSON.parse(raw);
         if (s.customW) document.getElementById('collabCustomW').value = s.customW;
         if (s.customH) document.getElementById('collabCustomH').value = s.customH;
+        if (s.format) document.getElementById('collabFormat').value = s.format;
+        if (s.resolution) document.getElementById('collabResolution').value = s.resolution;
+        if (s.quality !== undefined) document.getElementById('collabQuality').value = s.quality;
         if (s.layout) selectCollabLayout(s.layout, true);
         if (s.aspect) selectCollabAspect(s.aspect, true);
+        syncCollabExportUI();
         if (s.bgColor) document.getElementById('collabBgColor').value = s.bgColor;
         if (s.gap !== undefined) {
           document.getElementById('collabGap').value = s.gap;
@@ -3418,6 +3494,7 @@
       });
 
       // Seed initial empty/loaded-settings snapshot for Undo/Redo
+      syncCollabExportUI();
       pushCollabHistory();
     })();
 
@@ -3451,6 +3528,12 @@
           fd.append('custom_w', cwCustom);
           fd.append('custom_h', chCustom);
         }
+        const fmtVal = document.getElementById('collabFormat').value || 'jpg';
+        const resVal = document.getElementById('collabResolution').value || '1080p';
+        const qVal = document.getElementById('collabQuality').value || '95';
+        fd.append('format', fmtVal);
+        fd.append('resolution', resVal);
+        fd.append('quality', qVal);
         fd.append('gap', document.getElementById('collabGap').value);
         fd.append('bg_color', document.getElementById('collabBgColor').value);
         fd.append('texts_json', JSON.stringify(_collabTexts));
@@ -3465,18 +3548,18 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'jewellery_collab.jpg';
+        a.download = `jewellery_collab.${fmtVal}`;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
-        status.textContent = 'Collab downloaded!';
+        status.textContent = `Collab ${fmtVal.toUpperCase()} downloaded!`;
       } catch (e) {
         status.textContent = 'Error: ' + e.message;
       } finally {
         if (!isPreview) {
           btn.disabled = false;
-          btn.innerHTML = origHtml;
+          syncCollabExportUI();
         }
       }
     }
