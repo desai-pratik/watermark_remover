@@ -2110,6 +2110,20 @@
           <p class="text-xs text-zinc-400">Combine photos with live zoom/drag, text overlay, and watermark
             removal.</p>
         </div>
+        <div class="flex items-center gap-2">
+          <button id="collabUndoBtn" type="button" onclick="undoCollab()" disabled title="Undo (Ctrl+Z)"
+            class="px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 hover:text-white text-zinc-200 text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed">
+            Undo
+          </button>
+          <button id="collabRedoBtn" type="button" onclick="redoCollab()" disabled title="Redo (Ctrl+Y)"
+            class="px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 hover:text-white text-zinc-200 text-xs font-medium transition disabled:opacity-40 disabled:cursor-not-allowed">
+            Redo
+          </button>
+          <button id="collabResetBtn" type="button" onclick="resetCollab()" title="Reset Collab (Ctrl+Z to undo)"
+            class="px-3 py-1.5 rounded-lg border border-red-800/60 bg-red-950/30 hover:bg-red-900/50 text-red-300 text-xs font-medium transition">
+            Reset
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -2124,10 +2138,10 @@
               <button id="collabRemoveA" type="button" onclick="removeCollabSlot(event,'A')"
                 class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 1</span>
-              <input id="collabFileA" type="file" accept="image/*" class="hidden"
+              <input id="collabFileA" type="file" accept="image/*" multiple class="hidden"
                 onchange="previewCollabInput('A', this)">
               <img id="collabThumbA" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
-              <span id="collabHintA" class="text-[11px] text-zinc-500">Click or Drop</span>
+              <span id="collabHintA" class="text-[11px] text-zinc-500">Click, Drop or Ctrl+V</span>
             </label>
             <label id="collabSlotB" for="collabFileB"
               onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileB').click();}"
@@ -2137,10 +2151,10 @@
               <button id="collabRemoveB" type="button" onclick="removeCollabSlot(event,'B')"
                 class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 2</span>
-              <input id="collabFileB" type="file" accept="image/*" class="hidden"
+              <input id="collabFileB" type="file" accept="image/*" multiple class="hidden"
                 onchange="previewCollabInput('B', this)">
               <img id="collabThumbB" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
-              <span id="collabHintB" class="text-[11px] text-zinc-500">Click or Drop</span>
+              <span id="collabHintB" class="text-[11px] text-zinc-500">Click, Drop or Ctrl+V</span>
             </label>
             <label id="collabSlotC" for="collabFileC"
               onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileC').click();}"
@@ -2150,10 +2164,10 @@
               <button id="collabRemoveC" type="button" onclick="removeCollabSlot(event,'C')"
                 class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 3</span>
-              <input id="collabFileC" type="file" accept="image/*" class="hidden"
+              <input id="collabFileC" type="file" accept="image/*" multiple class="hidden"
                 onchange="previewCollabInput('C', this)">
               <img id="collabThumbC" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
-              <span id="collabHintC" class="text-[11px] text-zinc-500">Click or Drop</span>
+              <span id="collabHintC" class="text-[11px] text-zinc-500">Click, Drop or Ctrl+V</span>
             </label>
             <label id="collabSlotD" for="collabFileD"
               onclick="if(event.target.tagName!=='BUTTON'&&event.target.tagName!=='INPUT'){event.preventDefault();document.getElementById('collabFileD').click();}"
@@ -2163,10 +2177,10 @@
               <button id="collabRemoveD" type="button" onclick="removeCollabSlot(event,'D')"
                 class="hidden absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs leading-none flex items-center justify-center z-10">×</button>
               <span class="text-xs font-medium text-zinc-300 block mb-1.5">Photo 4</span>
-              <input id="collabFileD" type="file" accept="image/*" class="hidden"
+              <input id="collabFileD" type="file" accept="image/*" multiple class="hidden"
                 onchange="previewCollabInput('D', this)">
               <img id="collabThumbD" draggable="false" class="hidden w-full h-20 object-cover rounded-lg mx-auto">
-              <span id="collabHintD" class="text-[11px] text-zinc-500">Click or Drop</span>
+              <span id="collabHintD" class="text-[11px] text-zinc-500">Click, Drop or Ctrl+V</span>
             </label>
           </div>
 
@@ -2250,6 +2264,21 @@
                     <div class="w-4 h-5 rounded-[2px] border-2 border-zinc-400"></div>
                     <span class="text-[10px] font-medium text-zinc-400">4:5 Portrait</span>
                   </button>
+                  <button type="button" data-aspect="3:4" onclick="selectCollabAspect('3:4')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-3.5 h-[18px] rounded-[2px] border-2 border-zinc-400 my-px"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">3:4 Classic</span>
+                  </button>
+                  <button type="button" data-aspect="2:3" onclick="selectCollabAspect('2:3')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-3.5 h-5 rounded-[2px] border-2 border-zinc-400"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">2:3 Photo</span>
+                  </button>
+                  <button type="button" data-aspect="A4" onclick="selectCollabAspect('A4')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-3.5 h-5 rounded-[2px] border-2 border-zinc-400"></div>
+                    <span class="text-[10px] font-medium text-zinc-400">A4 Print</span>
+                  </button>
                   <button type="button" data-aspect="16:9" onclick="selectCollabAspect('16:9')"
                     class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
                     <div class="w-7 h-4 rounded-[2px] border-2 border-zinc-400 my-0.5"></div>
@@ -2257,9 +2286,30 @@
                   </button>
                   <button type="button" data-aspect="9:16" onclick="selectCollabAspect('9:16')"
                     class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
-                    <div class="w-3.5 h-5 rounded-[2px] border-2 border-zinc-400"></div>
+                    <div class="w-3 h-5 rounded-[2px] border-2 border-zinc-400"></div>
                     <span class="text-[10px] font-medium text-zinc-400">9:16 Story</span>
                   </button>
+                  <button type="button" data-aspect="custom" onclick="selectCollabAspect('custom')"
+                    class="collab-aspect-btn p-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:border-zinc-500 flex flex-col items-center gap-1.5 transition">
+                    <div class="w-5 h-5 rounded-[2px] border-2 border-dashed border-zinc-400 flex items-center justify-center text-[9px] text-zinc-300">+</div>
+                    <span class="text-[10px] font-medium text-zinc-400">Custom</span>
+                  </button>
+                </div>
+                <div id="collabCustomSizeRow" class="hidden mt-2 flex items-center gap-2 text-xs">
+                  <div class="flex-1 flex items-center gap-1.5 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1">
+                    <span class="text-zinc-500">W</span>
+                    <input id="collabCustomW" type="number" min="200" max="8000" value="1200"
+                      oninput="onCollabCustomSizeInput()" onchange="pushCollabHistory()"
+                      class="w-full bg-transparent text-zinc-100 outline-none text-right">
+                  </div>
+                  <span class="text-zinc-500">×</span>
+                  <div class="flex-1 flex items-center gap-1.5 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1">
+                    <span class="text-zinc-500">H</span>
+                    <input id="collabCustomH" type="number" min="200" max="8000" value="1200"
+                      oninput="onCollabCustomSizeInput()" onchange="pushCollabHistory()"
+                      class="w-full bg-transparent text-zinc-100 outline-none text-right">
+                  </div>
+                  <span class="text-zinc-500 text-[11px]">px</span>
                 </div>
               </div>
               <div>
@@ -2275,7 +2325,8 @@
                     class="w-6 h-6 rounded-full border border-zinc-600 bg-[#f3e5e5] hover:scale-110 transition"></button>
                   <button type="button" onclick="setCollabBgColor('#18181b')" title="Studio Dark"
                     class="w-6 h-6 rounded-full border border-zinc-600 bg-[#18181b] hover:scale-110 transition"></button>
-                  <input id="collabBgColor" type="color" value="#f5f0e8" oninput="scheduleLivePreview()"
+                  <input id="collabBgColor" type="color" value="#f5f0e8"
+                    oninput="scheduleLivePreview()" onchange="pushCollabHistory()"
                     class="ml-auto w-10 h-7 bg-zinc-900 border border-zinc-700 rounded-lg cursor-pointer">
                 </div>
               </div>
@@ -2287,6 +2338,7 @@
                 </div>
                 <input id="collabGap" type="range" min="0" max="48" value="16"
                   oninput="document.getElementById('collabGapVal').textContent=this.value; scheduleLivePreview();"
+                  onchange="pushCollabHistory()"
                   class="w-full accent-indigo-500 cursor-pointer">
               </div>
             </div>
@@ -2339,20 +2391,23 @@
             <button type="button" onclick="deleteSelectedText()" title="Delete"
               class="px-2 py-1 rounded border border-red-800/70 text-red-400 hover:bg-red-950/60">Del</button>
           </div>
-          <div
-            class="relative bg-zinc-950/70 border border-zinc-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px] flex-1">
-            <button type="button" onclick="addCollabTextLayer()" title="Add Text Layer"
+          <div id="collabCanvasStage"
+            class="relative bg-zinc-950/70 border border-dashed border-zinc-800 hover:border-zinc-600 rounded-xl p-4 flex flex-col items-center justify-center min-h-[420px] flex-1 cursor-pointer transition-colors">
+            <input id="collabMultiInput" type="file" accept="image/*" multiple class="hidden"
+              onchange="handleCollabMultiInput(this)">
+            <button type="button" onclick="event.stopPropagation(); addCollabTextLayer();" title="Add Text Layer"
               class="absolute top-3 right-3 z-20 w-8 h-8 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center shadow-lg transition">
               <span class="text-xs font-bold leading-none">T+</span>
             </button>
             <canvas id="collabCanvas"
               class="hidden max-w-full max-h-[540px] rounded-lg shadow-2xl cursor-grab active:cursor-grabbing"></canvas>
-            <div id="collabEmptyState" class="text-center text-zinc-500 text-sm">
-              Upload photos to start live editing (mouse wheel to zoom, drag to pan).
+            <div id="collabEmptyState" class="text-center text-zinc-500 text-sm pointer-events-none select-none space-y-1.5">
+              <div class="text-zinc-300 font-medium">Click here, drop photos, or press Ctrl+V to upload</div>
+              <div class="text-xs text-zinc-500">You can add several photos at once to fill the slots automatically (up to 4).</div>
             </div>
             <p id="collabCanvasHint" class="hidden text-[11px] text-zinc-500 mt-2">
               Hover over any photo: <strong class="text-zinc-300">Scroll</strong> to zoom in/out, <strong
-                class="text-zinc-300">Drag</strong> to move.
+                class="text-zinc-300">Drag</strong> to move. Drop or <strong class="text-zinc-300">Ctrl+V</strong> more photos anytime.
             </p>
           </div>
           <button id="collabGenerateBtn" type="button" onclick="generateCollab(false)"
@@ -2403,12 +2458,223 @@
     };
     let _collabDragSlot = null;
     let _collabDraggingText = false;
+    let _collabDragMoved = false;
     let _collabTextPos = { x: 50, y: 88 };
     let _collabDragLast = { x: 0, y: 0 };
     let _draggedSlotSource = null;
+    let _collabHistory = [];
+    let _collabHistoryIndex = -1;
+    let _isRestoringCollabHistory = false;
+    let _collabHistoryDebounce = null;
+    const _COLLAB_HISTORY_LIMIT = 40;
 
-    function selectCollabAspect(val) {
+    function _syncCollabThumbUI() {
+      ['A', 'B', 'C', 'D'].forEach((s) => {
+        const imgEl = document.getElementById('collabThumb' + s);
+        const hintEl = document.getElementById('collabHint' + s);
+        const rmEl = document.getElementById('collabRemove' + s);
+        const fileEl = document.getElementById('collabFile' + s);
+        if (_collabImgs[s]) {
+          imgEl.src = _collabImgs[s].src;
+          imgEl.classList.remove('hidden');
+          hintEl.classList.add('hidden');
+          if (rmEl) rmEl.classList.remove('hidden');
+        } else {
+          if (fileEl) fileEl.value = '';
+          imgEl.removeAttribute('src');
+          imgEl.classList.add('hidden');
+          hintEl.classList.remove('hidden');
+          if (rmEl) rmEl.classList.add('hidden');
+        }
+      });
+    }
+
+    function _captureCollabSnapshot() {
+      return {
+        files: { A: _collabFiles.A, B: _collabFiles.B, C: _collabFiles.C, D: _collabFiles.D },
+        imgs: { A: _collabImgs.A, B: _collabImgs.B, C: _collabImgs.C, D: _collabImgs.D },
+        state: {
+          A: { ..._collabState.A },
+          B: { ..._collabState.B },
+          C: { ..._collabState.C },
+          D: { ..._collabState.D },
+        },
+        layout: document.getElementById('collabLayout').value,
+        aspect: document.getElementById('collabAspect').value,
+        customW: document.getElementById('collabCustomW').value,
+        customH: document.getElementById('collabCustomH').value,
+        bgColor: document.getElementById('collabBgColor').value,
+        gap: document.getElementById('collabGap').value,
+        texts: _collabTexts.map((t) => ({ ...t })),
+        selectedTextId: _selectedTextId,
+      };
+    }
+
+    function _snapshotsEqual(a, b) {
+      if (!a || !b) return false;
+      if (a.layout !== b.layout || a.aspect !== b.aspect || String(a.customW) !== String(b.customW) || String(a.customH) !== String(b.customH) || a.bgColor !== b.bgColor || String(a.gap) !== String(b.gap)) return false;
+      if (a.selectedTextId !== b.selectedTextId) return false;
+      for (const s of ['A', 'B', 'C', 'D']) {
+        if (a.files[s] !== b.files[s] || a.imgs[s] !== b.imgs[s]) return false;
+        if (a.state[s].z !== b.state[s].z || a.state[s].x !== b.state[s].x || a.state[s].y !== b.state[s].y) return false;
+      }
+      if (JSON.stringify(a.texts) !== JSON.stringify(b.texts)) return false;
+      return true;
+    }
+
+    function updateCollabHistoryButtons() {
+      const undoBtn = document.getElementById('collabUndoBtn');
+      const redoBtn = document.getElementById('collabRedoBtn');
+      if (undoBtn) undoBtn.disabled = _collabHistoryIndex <= 0;
+      if (redoBtn) redoBtn.disabled = _collabHistoryIndex >= _collabHistory.length - 1;
+    }
+
+    function pushCollabHistory() {
+      if (_isRestoringCollabHistory) return;
+      if (_collabHistoryDebounce) {
+        clearTimeout(_collabHistoryDebounce);
+        _collabHistoryDebounce = null;
+      }
+      const snap = _captureCollabSnapshot();
+      const current = _collabHistory[_collabHistoryIndex];
+      if (_snapshotsEqual(current, snap)) {
+        updateCollabHistoryButtons();
+        return;
+      }
+      if (_collabHistoryIndex < _collabHistory.length - 1) {
+        _collabHistory.splice(_collabHistoryIndex + 1);
+      }
+      _collabHistory.push(snap);
+      if (_collabHistory.length > _COLLAB_HISTORY_LIMIT) {
+        _collabHistory.shift();
+      } else {
+        _collabHistoryIndex++;
+      }
+      updateCollabHistoryButtons();
+    }
+
+    function schedulePushCollabHistory(delayMs = 350) {
+      if (_isRestoringCollabHistory) return;
+      if (_collabHistoryDebounce) clearTimeout(_collabHistoryDebounce);
+      _collabHistoryDebounce = setTimeout(() => {
+        _collabHistoryDebounce = null;
+        pushCollabHistory();
+      }, delayMs);
+    }
+
+    function _applyCollabSnapshot(snap) {
+      if (!snap) return;
+      if (_collabHistoryDebounce) {
+        clearTimeout(_collabHistoryDebounce);
+        _collabHistoryDebounce = null;
+      }
+      _isRestoringCollabHistory = true;
+      try {
+        ['A', 'B', 'C', 'D'].forEach((s) => {
+          _collabFiles[s] = snap.files[s];
+          _collabImgs[s] = snap.imgs[s];
+          _collabState[s] = { ...snap.state[s] };
+        });
+        _collabTexts = snap.texts.map((t) => ({ ...t }));
+        _selectedTextId = snap.selectedTextId;
+
+        document.getElementById('collabCustomW').value = snap.customW || 1200;
+        document.getElementById('collabCustomH').value = snap.customH || 1200;
+        document.getElementById('collabBgColor').value = snap.bgColor;
+        document.getElementById('collabGap').value = snap.gap;
+        document.getElementById('collabGapVal').textContent = snap.gap;
+        selectCollabAspect(snap.aspect, true);
+        selectCollabLayout(snap.layout, true);
+        _syncCollabThumbUI();
+        syncCanvaTextToolbar();
+        renderCollabCanvas();
+      } finally {
+        _isRestoringCollabHistory = false;
+        updateCollabHistoryButtons();
+      }
+    }
+
+    function undoCollab() {
+      if (_collabHistoryIndex <= 0) return;
+      _collabHistoryIndex--;
+      _applyCollabSnapshot(_collabHistory[_collabHistoryIndex]);
+      const status = document.getElementById('collabStatus');
+      if (status) status.textContent = 'Undone.';
+    }
+
+    function redoCollab() {
+      if (_collabHistoryIndex >= _collabHistory.length - 1) return;
+      _collabHistoryIndex++;
+      _applyCollabSnapshot(_collabHistory[_collabHistoryIndex]);
+      const status = document.getElementById('collabStatus');
+      if (status) status.textContent = 'Redone.';
+    }
+
+    function resetCollab() {
+      _isRestoringCollabHistory = true;
+      try {
+        ['A', 'B', 'C', 'D'].forEach((s) => {
+          _collabFiles[s] = null;
+          _collabImgs[s] = null;
+          _collabState[s] = { z: 1, x: 0, y: 0 };
+        });
+        _collabTexts = [];
+        _selectedTextId = null;
+        document.getElementById('collabCustomW').value = 1200;
+        document.getElementById('collabCustomH').value = 1200;
+        document.getElementById('collabBgColor').value = '#f5f0e8';
+        document.getElementById('collabGap').value = 16;
+        document.getElementById('collabGapVal').textContent = '16';
+        selectCollabAspect('1:1', true);
+        selectCollabLayout('side_by_side', true);
+        _syncCollabThumbUI();
+        syncCanvaTextToolbar();
+        renderCollabCanvas();
+      } finally {
+        _isRestoringCollabHistory = false;
+      }
+      pushCollabHistory();
+      const status = document.getElementById('collabStatus');
+      if (status) status.textContent = 'Reset complete (Ctrl+Z to undo).';
+    }
+
+    function _getCollabCustomSize() {
+      const clamp = (v) => {
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) && n > 0 ? Math.max(200, Math.min(8000, n)) : 1200;
+      };
+      return [
+        clamp(document.getElementById('collabCustomW').value),
+        clamp(document.getElementById('collabCustomH').value),
+      ];
+    }
+
+    function _getCollabExportSize() {
+      const aspect = document.getElementById('collabAspect').value;
+      if (aspect === 'custom') return _getCollabCustomSize();
+      const map = {
+        '1:1': [1200, 1200],
+        '4:5': [1080, 1350],
+        '3:4': [1080, 1440],
+        '2:3': [1000, 1500],
+        'A4': [1240, 1754],
+        '16:9': [1600, 900],
+        '9:16': [1080, 1920],
+      };
+      return map[aspect] || [1200, 1200];
+    }
+
+    function onCollabCustomSizeInput() {
+      if (document.getElementById('collabAspect').value !== 'custom') {
+        selectCollabAspect('custom', true);
+      }
+      scheduleLivePreview();
+    }
+
+    function selectCollabAspect(val, silent = false) {
       document.getElementById('collabAspect').value = val;
+      const customRow = document.getElementById('collabCustomSizeRow');
+      if (customRow) customRow.classList.toggle('hidden', val !== 'custom');
       document.querySelectorAll('.collab-aspect-btn').forEach((btn) => {
         const active = btn.dataset.aspect === val;
         btn.classList.toggle('border-indigo-500', active);
@@ -2417,14 +2683,16 @@
         btn.classList.toggle('bg-zinc-900', !active);
       });
       scheduleLivePreview();
+      if (!silent) pushCollabHistory();
     }
 
     function setCollabBgColor(hex) {
       document.getElementById('collabBgColor').value = hex;
       scheduleLivePreview();
+      pushCollabHistory();
     }
 
-    function selectCollabLayout(val) {
+    function selectCollabLayout(val, silent = false) {
       document.getElementById('collabLayout').value = val;
       document.querySelectorAll('.collab-layout-btn').forEach((btn) => {
         const active = btn.dataset.layout === val;
@@ -2434,12 +2702,15 @@
         btn.classList.toggle('bg-zinc-900', !active);
       });
       scheduleLivePreview();
+      if (!silent) pushCollabHistory();
     }
 
     function saveCollabSettings() {
       const settings = {
         layout: document.getElementById('collabLayout').value,
         aspect: document.getElementById('collabAspect').value,
+        customW: document.getElementById('collabCustomW').value,
+        customH: document.getElementById('collabCustomH').value,
         bgColor: document.getElementById('collabBgColor').value,
         gap: document.getElementById('collabGap').value,
         texts: _collabTexts,
@@ -2454,8 +2725,10 @@
         const raw = localStorage.getItem('collab_studio_settings');
         if (!raw) return;
         const s = JSON.parse(raw);
-        if (s.layout) selectCollabLayout(s.layout);
-        if (s.aspect) selectCollabAspect(s.aspect);
+        if (s.customW) document.getElementById('collabCustomW').value = s.customW;
+        if (s.customH) document.getElementById('collabCustomH').value = s.customH;
+        if (s.layout) selectCollabLayout(s.layout, true);
+        if (s.aspect) selectCollabAspect(s.aspect, true);
         if (s.bgColor) document.getElementById('collabBgColor').value = s.bgColor;
         if (s.gap !== undefined) {
           document.getElementById('collabGap').value = s.gap;
@@ -2493,6 +2766,7 @@
       _selectedTextId = id;
       syncCanvaTextToolbar();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function syncCanvaTextToolbar() {
@@ -2522,6 +2796,7 @@
       if (!t) return;
       t[prop] = val;
       renderCollabCanvas();
+      schedulePushCollabHistory(350);
     }
 
     function stepSelectedTextSize(delta) {
@@ -2530,6 +2805,7 @@
       t.size = Math.max(12, Math.min(120, t.size + delta));
       syncCanvaTextToolbar();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function toggleSelectedTextProp(prop) {
@@ -2538,6 +2814,7 @@
       t[prop] = !t[prop];
       syncCanvaTextToolbar();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function duplicateSelectedText() {
@@ -2548,6 +2825,7 @@
       _selectedTextId = copy.id;
       syncCanvaTextToolbar();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function deleteSelectedText() {
@@ -2555,25 +2833,31 @@
       _selectedTextId = _collabTexts.length ? _collabTexts[_collabTexts.length - 1].id : null;
       syncCanvaTextToolbar();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
-    function _loadSlotFile(slot, file) {
-      if (!file) return;
-      _collabFiles[slot] = file;
-      const url = URL.createObjectURL(file);
-      const img = document.getElementById('collabThumb' + slot);
-      const hint = document.getElementById('collabHint' + slot);
-      const rmBtn = document.getElementById('collabRemove' + slot);
-      img.src = url;
-      img.classList.remove('hidden');
-      hint.classList.add('hidden');
-      if (rmBtn) rmBtn.classList.remove('hidden');
-      const loaded = new Image();
-      loaded.onload = () => {
-        _collabImgs[slot] = loaded;
-        renderCollabCanvas();
-      };
-      loaded.src = url;
+    function _loadSlotFile(slot, file, skipHistory = false) {
+      if (!file) return Promise.resolve();
+      return new Promise((resolve) => {
+        _collabFiles[slot] = file;
+        const url = URL.createObjectURL(file);
+        const img = document.getElementById('collabThumb' + slot);
+        const hint = document.getElementById('collabHint' + slot);
+        const rmBtn = document.getElementById('collabRemove' + slot);
+        img.src = url;
+        img.classList.remove('hidden');
+        hint.classList.add('hidden');
+        if (rmBtn) rmBtn.classList.remove('hidden');
+        const loaded = new Image();
+        loaded.onload = () => {
+          _collabImgs[slot] = loaded;
+          renderCollabCanvas();
+          if (!skipHistory) pushCollabHistory();
+          resolve();
+        };
+        loaded.onerror = () => resolve();
+        loaded.src = url;
+      });
     }
 
     function removeCollabSlot(e, slot) {
@@ -2582,14 +2866,9 @@
       _collabFiles[slot] = null;
       _collabImgs[slot] = null;
       _collabState[slot] = { z: 1, x: 0, y: 0 };
-      document.getElementById('collabFile' + slot).value = '';
-      document.getElementById('collabThumb' + slot).classList.add('hidden');
-      document.getElementById('collabHint' + slot).classList.remove('hidden');
-      document.getElementById('collabRemove' + slot).classList.add('hidden');
-      if (slot === 'A' || slot === 'B') {
-        // mouse-only zoom/pan
-      }
+      _syncCollabThumbUI();
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function updateCollabSlotVisibility() {
@@ -2610,9 +2889,110 @@
       if (layout === 'grid_3_top') sA.classList.add('col-span-2');
     }
 
+    function _getActiveCollabSlots(layoutVal) {
+      const layout = layoutVal || document.getElementById('collabLayout').value;
+      if (layout === 'grid_4') return ['A', 'B', 'C', 'D'];
+      if (layout === 'grid_3' || layout === 'grid_3_top' || layout === 'grid_3_col') return ['A', 'B', 'C'];
+      return ['A', 'B'];
+    }
+
+    function _extractImageFiles(fileList) {
+      return Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith('image/'));
+    }
+
+    function _fillCollabSlots(fileList, startSlot = null) {
+      const imgFiles = _extractImageFiles(fileList);
+      if (imgFiles.length === 0) {
+        const status = document.getElementById('collabStatus');
+        if (status) status.textContent = 'No image files found.';
+        return;
+      }
+
+      const allSlots = ['A', 'B', 'C', 'D'];
+      let activeSlots = _getActiveCollabSlots();
+      const emptyActive = activeSlots.filter((s) => !_collabFiles[s]);
+      let upgradedLayout = null;
+
+      // Build target slot order: prefer empty slots first (starting from startSlot if provided)
+      let ordered;
+      if (startSlot) {
+        const startIdx = allSlots.indexOf(startSlot);
+        const rotated = allSlots.slice(startIdx).concat(allSlots.slice(0, startIdx));
+        const emptyFromStart = rotated.filter((s) => activeSlots.includes(s) && !_collabFiles[s]);
+        // If user dropped multiple files onto a filled slot, put the first file in startSlot then fill empty slots
+        if (_collabFiles[startSlot] && imgFiles.length > 1) {
+          ordered = [startSlot, ...emptyFromStart.filter((s) => s !== startSlot)];
+        } else {
+          ordered = emptyFromStart.length > 0 ? emptyFromStart : rotated.filter((s) => activeSlots.includes(s));
+        }
+      } else {
+        ordered = emptyActive.length > 0 ? emptyActive : [...activeSlots];
+      }
+
+      // Append any hidden slots in case user drops/pastes more photos than the current layout supports
+      const extraHidden = allSlots.filter((s) => !ordered.includes(s) && !_collabFiles[s]);
+      const targets = ordered.concat(extraHidden);
+      const toAssign = imgFiles.slice(0, 4);
+
+      // Auto-upgrade layout if we're populating slots beyond the currently visible set
+      const usedSlots = targets.slice(0, toAssign.length);
+      const needsD = usedSlots.includes('D') || !!_collabFiles.D;
+      const needsC = usedSlots.includes('C') || !!_collabFiles.C;
+      const currentCount = activeSlots.length;
+      if (needsD && currentCount < 4) {
+        upgradedLayout = 'grid_4';
+      } else if (needsC && currentCount < 3) {
+        upgradedLayout = 'grid_3';
+      }
+      if (upgradedLayout) {
+        selectCollabLayout(upgradedLayout, true);
+      }
+
+      // If all slots are already filled and user adds >1 without startSlot, start overwriting cleanly from A
+      let finalTargets = targets;
+      if (!startSlot && emptyActive.length === 0 && imgFiles.length > 1) {
+        const neededCount = Math.min(4, imgFiles.length);
+        if (neededCount === 4 && _getActiveCollabSlots().length < 4) selectCollabLayout('grid_4', true);
+        else if (neededCount === 3 && _getActiveCollabSlots().length < 3) selectCollabLayout('grid_3', true);
+        finalTargets = allSlots;
+      }
+
+      const assignedCount = Math.min(toAssign.length, finalTargets.length);
+      const loadPromises = [];
+      for (let i = 0; i < assignedCount; i++) {
+        loadPromises.push(_loadSlotFile(finalTargets[i], toAssign[i], true));
+      }
+      Promise.all(loadPromises).then(() => pushCollabHistory());
+
+      const status = document.getElementById('collabStatus');
+      if (status) {
+        const parts = [`Added ${assignedCount} photo${assignedCount === 1 ? '' : 's'}`];
+        if (upgradedLayout) {
+          parts.push(`(switched to ${upgradedLayout === 'grid_4' ? '4 Grid' : '3 Left'})`);
+        }
+        if (imgFiles.length > 4) {
+          parts.push(`— max 4 slots, used first 4`);
+        }
+        status.textContent = parts.join(' ');
+      }
+    }
+
+    function handleCollabMultiInput(input) {
+      if (input.files && input.files.length > 0) {
+        _fillCollabSlots(input.files);
+      }
+      input.value = '';
+    }
+
     function previewCollabInput(slot, input) {
-      const file = input.files && input.files[0];
-      if (file) _loadSlotFile(slot, file);
+      const files = input.files;
+      if (!files || files.length === 0) return;
+      if (files.length > 1) {
+        _fillCollabSlots(files, slot);
+      } else {
+        _loadSlotFile(slot, files[0]);
+      }
+      input.value = '';
     }
 
     function onSlotDragStart(e, slot) {
@@ -2622,8 +3002,14 @@
 
     function onSlotDrop(e, targetSlot) {
       e.preventDefault();
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        _loadSlotFile(targetSlot, e.dataTransfer.files[0]);
+      e.stopPropagation();
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        if (e.dataTransfer.files.length > 1) {
+          _fillCollabSlots(e.dataTransfer.files, targetSlot);
+        } else {
+          const imgFiles = _extractImageFiles(e.dataTransfer.files);
+          if (imgFiles.length > 0) _loadSlotFile(targetSlot, imgFiles[0]);
+        }
         return;
       }
       const srcSlot = _draggedSlotSource || e.dataTransfer.getData('text/plain');
@@ -2636,23 +3022,10 @@
       _collabFiles[srcSlot] = tmpF;
       _collabImgs[srcSlot] = tmpI;
 
-      ['A', 'B', 'C', 'D'].forEach((s) => {
-        const imgEl = document.getElementById('collabThumb' + s);
-        const hintEl = document.getElementById('collabHint' + s);
-        const rmEl = document.getElementById('collabRemove' + s);
-        if (_collabImgs[s]) {
-          imgEl.src = _collabImgs[s].src;
-          imgEl.classList.remove('hidden');
-          hintEl.classList.add('hidden');
-          if (rmEl) rmEl.classList.remove('hidden');
-        } else {
-          imgEl.classList.add('hidden');
-          hintEl.classList.remove('hidden');
-          if (rmEl) rmEl.classList.add('hidden');
-        }
-      });
+      _syncCollabThumbUI();
       _draggedSlotSource = null;
       renderCollabCanvas();
+      pushCollabHistory();
     }
 
     function resetCollabTransforms() {
@@ -2752,7 +3125,7 @@
       ctx.restore();
     }
 
-    function _getCollabHitSlot(clientX, clientY) {
+    function _getCollabHitSlot(clientX, clientY, allowFallback = true) {
       const canvas = document.getElementById('collabCanvas');
       const rect = canvas.getBoundingClientRect();
       const x = (clientX - rect.left) * (canvas.width / rect.width);
@@ -2763,7 +3136,7 @@
         const b = boxes[i];
         if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.slot;
       }
-      return 'A';
+      return allowFallback ? 'A' : null;
     }
 
     function renderCollabCanvas() {
@@ -2779,9 +3152,10 @@
       document.getElementById('collabEmptyState').classList.add('hidden');
       document.getElementById('collabCanvasHint').classList.remove('hidden');
 
-      const aspect = document.getElementById('collabAspect').value;
-      const sizes = { '1:1': [640, 640], '4:5': [540, 675], '16:9': [800, 450], '9:16': [450, 800] };
-      const [cw, ch] = sizes[aspect] || [640, 640];
+      const [ew, eh] = _getCollabExportSize();
+      const prevScale = 720 / Math.max(ew, eh);
+      const cw = Math.max(120, Math.round(ew * prevScale));
+      const ch = Math.max(120, Math.round(eh * prevScale));
       if (canvas.width !== cw || canvas.height !== ch) {
         canvas.width = cw;
         canvas.height = ch;
@@ -2873,25 +3247,118 @@
 
     (function initCollabCanvasEvents() {
       const canvas = document.getElementById('collabCanvas');
-      if (!canvas) return;
-      canvas.addEventListener('dragover', (e) => e.preventDefault());
-      canvas.addEventListener('drop', (e) => {
+      const stage = document.getElementById('collabCanvasStage');
+      if (!canvas || !stage) return;
+
+      const setStageDragActive = (active) => {
+        stage.classList.toggle('border-indigo-500', active);
+        stage.classList.toggle('bg-indigo-950/20', active);
+        stage.classList.toggle('border-zinc-800', !active);
+      };
+
+      stage.addEventListener('dragover', (e) => {
         e.preventDefault();
-        const slot = _getCollabHitSlot(e.clientX, e.clientY);
-        onSlotDrop(e, slot);
+        setStageDragActive(true);
       });
+      stage.addEventListener('dragleave', (e) => {
+        if (!stage.contains(e.relatedTarget)) setStageDragActive(false);
+      });
+      stage.addEventListener('drop', (e) => {
+        e.preventDefault();
+        setStageDragActive(false);
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length > 0) {
+          if (files.length === 1 && !canvas.classList.contains('hidden') && e.target === canvas) {
+            const hitSlot = _getCollabHitSlot(e.clientX, e.clientY, false);
+            if (hitSlot) {
+              onSlotDrop(e, hitSlot);
+              return;
+            }
+          }
+          _fillCollabSlots(files);
+        } else if (e.target === canvas) {
+          const hitSlot = _getCollabHitSlot(e.clientX, e.clientY, false);
+          if (hitSlot) onSlotDrop(e, hitSlot);
+        }
+      });
+
+      // Clicking empty stage area opens multi-file upload
+      stage.addEventListener('click', (e) => {
+        if (e.target === canvas) return;
+        if (e.target.closest('button') || e.target.closest('input')) return;
+        document.getElementById('collabMultiInput').click();
+      });
+
+      // Ctrl+V / Cmd+V paste one or several images directly into Collab slots
+      document.addEventListener('paste', (e) => {
+        const collabEl = document.getElementById('collabView');
+        if (!collabEl || collabEl.classList.contains('hidden')) return;
+        const activeEl = document.activeElement;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) {
+          return;
+        }
+        const cd = e.clipboardData;
+        if (!cd) return;
+        const pastedImages = [];
+        if (cd.items && cd.items.length > 0) {
+          for (const item of cd.items) {
+            if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+              const f = item.getAsFile();
+              if (f) pastedImages.push(f);
+            }
+          }
+        }
+        if (pastedImages.length === 0 && cd.files && cd.files.length > 0) {
+          pastedImages.push(..._extractImageFiles(cd.files));
+        }
+        if (pastedImages.length > 0) {
+          e.preventDefault();
+          _fillCollabSlots(pastedImages);
+        }
+      });
+
       canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
-        const slot = _getCollabHitSlot(e.clientX, e.clientY);
-        if (!_collabImgs[slot]) return;
+        const slot = _getCollabHitSlot(e.clientX, e.clientY, false);
+        if (!slot || !_collabImgs[slot]) return;
         const next = Math.max(1, Math.min(3, _collabState[slot].z + (e.deltaY < 0 ? 0.1 : -0.1)));
         _collabState[slot].z = next;
         renderCollabCanvas();
+        schedulePushCollabHistory(350);
       }, { passive: false });
 
+      // Ctrl+Z / Cmd+Z (Undo) and Ctrl+Y / Ctrl+Shift+Z (Redo) in Image Collab
+      document.addEventListener('keydown', (e) => {
+        const collabEl = document.getElementById('collabView');
+        if (!collabEl || collabEl.classList.contains('hidden')) return;
+        const activeEl = document.activeElement;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable)) {
+          return;
+        }
+        if (!(e.ctrlKey || e.metaKey)) return;
+        const key = (e.key || '').toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoCollab();
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          redoCollab();
+        }
+      });
+
       canvas.addEventListener('click', (e) => {
-        const slot = _getCollabHitSlot(e.clientX, e.clientY);
-        if (!_collabImgs[slot]) {
+        // Skip upload if user clicked an existing text layer
+        const rect = canvas.getBoundingClientRect();
+        const cx = ((e.clientX - rect.left) / rect.width) * 100;
+        const cy = ((e.clientY - rect.top) / rect.height) * 100;
+        for (let i = _collabTexts.length - 1; i >= 0; i--) {
+          const t = _collabTexts[i];
+          if (Math.abs(cx - t.x) < 18 && Math.abs(cy - t.y) < 10) return;
+        }
+        const slot = _getCollabHitSlot(e.clientX, e.clientY, false);
+        if (!slot) {
+          document.getElementById('collabMultiInput').click();
+        } else if (!_collabImgs[slot]) {
           document.getElementById('collabFile' + slot).click();
         }
       });
@@ -2927,6 +3394,7 @@
           _collabDragLast = { x: e.clientX, y: e.clientY };
           t.x = Math.max(5, Math.min(95, t.x + dxPct));
           t.y = Math.max(5, Math.min(95, t.y + dyPct));
+          _collabDragMoved = true;
           renderCollabCanvas();
           return;
         }
@@ -2937,13 +3405,20 @@
         const st = _collabState[_collabDragSlot];
         st.x = Math.max(-100, Math.min(100, st.x - dx * 0.6));
         st.y = Math.max(-100, Math.min(100, st.y - dy * 0.6));
+        _collabDragMoved = true;
         renderCollabCanvas();
       });
 
       window.addEventListener('mouseup', () => {
+        const didMove = _collabDragMoved && (_collabDragSlot || _collabDraggingText);
         _collabDragSlot = null;
         _collabDraggingText = false;
+        _collabDragMoved = false;
+        if (didMove) pushCollabHistory();
       });
+
+      // Seed initial empty/loaded-settings snapshot for Undo/Redo
+      pushCollabHistory();
     })();
 
     async function generateCollab(isPreview = false) {
@@ -2969,7 +3444,13 @@
           fd.append('pan_y_' + low, _collabState[s].y);
         });
         fd.append('layout', document.getElementById('collabLayout').value);
-        fd.append('aspect', document.getElementById('collabAspect').value);
+        const aspectVal = document.getElementById('collabAspect').value;
+        fd.append('aspect', aspectVal);
+        if (aspectVal === 'custom') {
+          const [cwCustom, chCustom] = _getCollabCustomSize();
+          fd.append('custom_w', cwCustom);
+          fd.append('custom_h', chCustom);
+        }
         fd.append('gap', document.getElementById('collabGap').value);
         fd.append('bg_color', document.getElementById('collabBgColor').value);
         fd.append('texts_json', JSON.stringify(_collabTexts));

@@ -709,10 +709,23 @@ def api_collab():
     aspect_sizes = {
         "1:1": (1200, 1200),
         "4:5": (1080, 1350),
+        "3:4": (1080, 1440),
+        "2:3": (1000, 1500),
+        "A4": (1240, 1754),
         "16:9": (1600, 900),
         "9:16": (1080, 1920),
     }
-    cw, ch = aspect_sizes.get(aspect, (1200, 1200))
+    if aspect == "custom":
+        try:
+            raw_w = int(round(float(request.form.get("custom_w", "1200") or 1200)))
+            raw_h = int(round(float(request.form.get("custom_h", "1200") or 1200)))
+        except ValueError:
+            raw_w, raw_h = 1200, 1200
+        cw = max(200, min(8000, raw_w))
+        ch = max(200, min(8000, raw_h))
+    else:
+        cw, ch = aspect_sizes.get(aspect, (1200, 1200))
+    gap = max(0, int(round(gap * (cw / 1200.0))))
     if is_preview:
         scale_p = 640.0 / max(cw, ch)
         cw, ch = max(100, int(round(cw * scale_p))), max(100, int(round(ch * scale_p)))
